@@ -1,0 +1,219 @@
+// Host-side calls into Lua with a fuel budget, and persistent event callbacks.
+// These entry points restart the main thread, so a native must not call them.
+
+con EVENT_ON: int = 1;
+con EVENT_ONCE: int = 2;
+con EVENT_OFF: int = 3;
+
+typ[exp] FuelCall: rec = {
+    values: vec[value::Value],
+    fuel_left: int,
+};
+
+// Outcome of one callback; `err` is meaningful only when `ok` is false.
+typ[exp] EventResult: rec = {
+    id: int,
+    ok: bol,
+    values: vec[value::Value],
+    err: value::LuaErr,
+    fuel_left: int,
+};
+
+// Call any callable value on the main thread.
+pro[exp] call_value(v[mut, bor]: heap::Vm, func: value::Value, args[bor]: vec[value::Value]): vec[value::Value] / value::LuaErr = {
+    var out: vec[value::Value] = vm::run_callable(v, func, args, dispatch_stdlib) || report;
+    return out;
+};
+
+fun budget_error(e: value::LuaErr, fuel: int, memory: int): value::LuaErr = {
+    var[mut] out: value::LuaErr = e;
+    if (e.kind == value::ERR_FUEL) {
+        out.msg = "execution exceeded instruction budget of " + std::fmt::int_to_str(fuel);
+    } else if (e.kind == value::ERR_MEMORY) {
+        out.msg = "execution exceeded memory limit of " + std::fmt::int_to_str(memory) + " bytes";
+    };
+    return out;
+};
+
+// Call within `fuel` VM instructions; the budget the VM had before is put back afterwards.
+pro[exp] call_with_fuel(v[mut, bor]: heap::Vm, func: value::Value, args[bor]: vec[value::Value], fuel: int): FuelCall / value::LuaErr = {
+    var old_on: bol = v.fuel_enabled;
+    var old_left: int = v.fuel_remaining;
+    var old_limit: int = v.fuel_limit;
+    v.fuel_enabled = true;
+    v.fuel_remaining = fuel;
+    v.fuel_limit = fuel;
+    var[mut] failure: opt[value::LuaErr] = nil;
+    var nothing: vec[value::Value] = {};
+    var out: vec[value::Value] = vm::run_callable(v, func, args, dispatch_stdlib) || on(e) {
+        failure = e;
+        nothing
+    };
+    var left: int = v.fuel_remaining;
+    v.fuel_enabled = old_on;
+    v.fuel_remaining = old_left;
+    v.fuel_limit = old_limit;
+    v.fuel_interrupted = false;
+    when(failure) { on(e) { report budget_error(e, fuel, v.memory_limit); } * {} };
+    return { values = out, fuel_left = left };
+};
+
+// Compile and run source text within `fuel` VM instructions.
+pro[exp] execute_with_fuel(v[mut, bor]: heap::Vm, source: str, chunk_name: str, fuel: int): FuelCall / value::LuaErr = {
+    var src_bytes: vec[u8] = .str_bytes(source);
+    var env: value::Value = value::Value::Table(v.globals_table);
+    var cid: int = compiler::load_chunk(v, [bor]src_bytes, chunk_name, "bt", env) || report;
+    var no_args: vec[value::Value] = {};
+    var out: FuelCall = call_with_fuel(v, value::Value::Closure(cid), [bor]no_args, fuel) || report;
+    return out;
+};
+
+// Keep `func` alive and run it whenever `event` is emitted; returns the callback id.
+pro[exp] event_register(v[mut, bor]: heap::Vm, event: str, func: value::Value, once: bol): int = {
+    v.event_next_id = v.event_next_id + 1;
+    var id: int = v.event_next_id;
+    var entry: heap::EventCallback = { id = id, event = event, once = once, func = func };
+    v.event_callbacks.push([mov]entry);
+    return id;
+};
+
+pro[exp] event_unregister(v[mut, bor]: heap::Vm, id: int): bol = {
+    var[mut] kept: vec[heap::EventCallback] = {};
+    var n: int = .len(v.event_callbacks);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (v.event_callbacks[i].id != id) { kept.push(v.event_callbacks[i]); };
+        i = i + 1;
+    };
+    var removed: bol = .len(kept) != n;
+    v.event_callbacks = [mov]kept;
+    return removed;
+};
+
+pro[exp] event_clear(v[mut, bor]: heap::Vm, event: str): non = {
+    var[mut] kept: vec[heap::EventCallback] = {};
+    var[mut] i: int = 0;
+    while (i < .len(v.event_callbacks)) {
+        if (v.event_callbacks[i].event != event) { kept.push(v.event_callbacks[i]); };
+        i = i + 1;
+    };
+    v.event_callbacks = [mov]kept;
+    return;
+};
+
+pro[exp] event_clear_all(v[mut, bor]: heap::Vm): non = {
+    v.event_callbacks.clear();
+    return;
+};
+
+fun[exp] event_count(v[bor]: heap::Vm, event: str): int = {
+    var[mut] count: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(v.event_callbacks)) {
+        if (v.event_callbacks[i].event == event) { count = count + 1; };
+        i = i + 1;
+    };
+    return count;
+};
+
+fun[exp] event_total(v[bor]: heap::Vm): int = {
+    return .len(v.event_callbacks);
+};
+
+fun event_index(v[bor]: heap::Vm, id: int): int = {
+    var[mut] i: int = 0;
+    while (i < .len(v.event_callbacks)) {
+        if (v.event_callbacks[i].id == id) { return i; };
+        i = i + 1;
+    };
+    return -1;
+};
+
+// Run the callbacks registered when the emission starts, skipping any removed meanwhile.
+// A negative `fuel` leaves the callbacks unbounded.
+pro emit_event(v[mut, bor]: heap::Vm, event: str, args[bor]: vec[value::Value], fuel: int): vec[EventResult] = {
+    var[mut] ids: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < .len(v.event_callbacks)) {
+        if (v.event_callbacks[i].event == event) { ids.push(v.event_callbacks[i].id); };
+        i = i + 1;
+    };
+
+    // Arguments and earlier results stay rooted while later callbacks run.
+    var root_mark: int = .len(v.gc_roots);
+    i = 0;
+    while (i < .len(args)) { v.gc_roots.push(args[i]); i = i + 1; };
+
+    var[mut] results: vec[EventResult] = {};
+    i = 0;
+    while (i < .len(ids)) {
+        var id: int = ids[i];
+        i = i + 1;
+        var slot: int = event_index([bor]v, id);
+        if (slot >= 0) {
+            var func: value::Value = v.event_callbacks[slot].func;
+            if (v.event_callbacks[slot].once) { event_unregister(v, id); };
+            var[mut] res: EventResult = { id = id, ok = true, values = {}, err = value::make_err_msg(""), fuel_left = 0 };
+            if (fuel < 0) {
+                var nothing: vec[value::Value] = {};
+                res.values = call_value(v, func, args) || on(e) {
+                    res.ok = false;
+                    res.err = e;
+                    nothing
+                };
+            } else {
+                var none: FuelCall = { values = {}, fuel_left = 0 };
+                var got: FuelCall = call_with_fuel(v, func, args, fuel) || on(e) {
+                    res.ok = false;
+                    res.err = e;
+                    none
+                };
+                res.values = got.values;
+                res.fuel_left = got.fuel_left;
+            };
+            var[mut] j: int = 0;
+            while (j < .len(res.values)) { v.gc_roots.push(res.values[j]); j = j + 1; };
+            v.gc_roots.push(res.err.val);
+            results.push([mov]res);
+        };
+    };
+    v.gc_roots.truncate(root_mark);
+    return results;
+};
+
+pro[exp] event_emit(v[mut, bor]: heap::Vm, event: str, args[bor]: vec[value::Value]): vec[EventResult] = {
+    return emit_event(v, event, args, -1);
+};
+
+pro[exp] event_emit_with_fuel(v[mut, bor]: heap::Vm, event: str, args[bor]: vec[value::Value], fuel: int): vec[EventResult] = {
+    return emit_event(v, event, args, .max(fuel, 0));
+};
+
+// Add `on(event, fn)`, `once(event, fn)` and `off(id)` to the table `target`.
+pro[exp] event_install(v[mut, bor]: heap::Vm, target: int): non = {
+    heap::register_native(v, target, "on", NK_EVENT, EVENT_ON);
+    heap::register_native(v, target, "once", NK_EVENT, EVENT_ONCE);
+    heap::register_native(v, target, "off", NK_EVENT, EVENT_OFF);
+    return;
+};
+
+pro call_event(v[mut, bor]: heap::Vm, tid: int, tag: int, base: int, argc: int, ret_dest: int): vm::NativeOutcome = {
+    if (tag == EVENT_OFF) {
+        var id: int = check_int_arg([bor]v, tid, base, argc, 0, "off") || on(e) { return ret_err(e); };
+        var removed: bol = event_unregister(v, id);
+        return ret_one(v, tid, ret_dest, value::Value::Bool(removed));
+    };
+    var[mut] fname: str = "on";
+    if (tag == EVENT_ONCE) { fname = "once"; };
+    var event: str = check_str_arg(v, tid, base, argc, 0, fname) || on(e) { return ret_err(e); };
+    var func: value::Value = arg_at([bor]v, tid, base, argc, 1);
+    when([bor]func) {
+        is(value::Value::Closure(_)) {}
+        is(value::Value::Native(_)) {}
+        * {
+            return ret_err("bad argument #2 to '" + fname + "' (function expected, got " + arg_type_desc([bor]v, tid, base, argc, 1) + ")");
+        }
+    };
+    var id: int = event_register(v, event, func, tag == EVENT_ONCE);
+    return ret_one(v, tid, ret_dest, value::Value::Int(id));
+};

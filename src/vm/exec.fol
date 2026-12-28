@@ -60,6 +60,7 @@ pro step_close_cont_loop(vm[mut, bor]: heap::Vm, tid: int): int = {
 // Finish a coroutine.close(co) continuation after all TBC slots on `tid` are closed.
 pro finish_co_close_cont(vm[mut, bor]: heap::Vm, tid: int, had_err: bol, err_v: value::Value): non = {
     var caller: int = vm.threads[tid].caller_thread;
+    heap::release_loading(vm, tid, 0);
     vm.threads[tid].frames.clear();
     vm.threads[tid].stack.clear();
     vm.threads[tid].status = heap::THREAD_DEAD;
@@ -129,6 +130,7 @@ pro vm_raise_error(vm[mut, bor]: heap::Vm, err_in: value::LuaErr): int / value::
         vm.threads[tid].caller_thread = -1;
         vm.threads[tid].has_err = true;
         vm.threads[tid].last_err = err;
+        heap::release_loading(vm, tid, 0);
         vm.threads[tid].frames.clear();
         if (caller >= 0) {
             vm.threads[caller].status = heap::THREAD_RUNNING;
@@ -343,6 +345,7 @@ pro vm_raise_error(vm[mut, bor]: heap::Vm, err_in: value::LuaErr): int / value::
                     vm.threads[tid].stack.truncate(close_from);
                 };
             } else {
+                heap::release_loading(vm, tid, top_i);
                 vm.threads[tid].frames.pop();
             };
         };
@@ -2263,6 +2266,7 @@ pro[exp] run_callable(vm[mut, bor]: heap::Vm, fn_val: value::Value, args[bor]: v
     vm.threads[mtid].status = heap::THREAD_RUNNING;
     vm.threads[mtid].max_call_depth = vm.max_call_depth;
     vm.threads[mtid].stack.clear();
+    heap::release_loading(vm, mtid, 0);
     vm.threads[mtid].frames.clear();
     vm.threads[mtid].open_upvalues.clear();
     vm.threads[mtid].tbc_slots.clear();

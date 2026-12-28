@@ -10,7 +10,8 @@ con[exp] DATA_STR: int = 4;
 con[exp] DATA_LIST: int = 5;
 con[exp] DATA_MAP: int = 6;
 
-con DATA_MAX_DEPTH: int = 128;
+// Bytes one node counts for against `max_bytes`, before the bytes of its string.
+con DATA_NODE_BYTES: int = 32;
 
 typ[exp] DataPair: rec = {
     key: int,
@@ -48,6 +49,46 @@ fun[exp] format_data_err(e[bor]: DataErr): str = {
 
 fun[exp] new_data_store(): DataStore = {
     return { nodes = {}, root = -1 };
+};
+
+// What one conversion has used of its limits so far.
+typ[exp] DataBudget: rec = {
+    limits: heap::DataLimits,
+    nodes: int,
+    bytes: int,
+};
+
+fun new_budget(limits: heap::DataLimits): DataBudget = {
+    return { limits = limits, nodes = 0, bytes = 0 };
+};
+
+pro charge_bytes(budget[mut, bor]: DataBudget, path: str, amount: int): int / DataErr = {
+    budget.bytes = budget.bytes + amount;
+    if (budget.bytes > budget.limits.max_bytes) {
+        report make_data_err(path, "value exceeds maximum byte limit of " + std::fmt::int_to_str(budget.limits.max_bytes));
+    };
+    return 0;
+};
+
+pro charge_node(budget[mut, bor]: DataBudget, path: str, string_bytes: int): int / DataErr = {
+    budget.nodes = budget.nodes + 1;
+    if (budget.nodes > budget.limits.max_nodes) {
+        report make_data_err(path, "value exceeds maximum node limit of " + std::fmt::int_to_str(budget.limits.max_nodes));
+    };
+    var _grown: int = charge_bytes(budget, path, DATA_NODE_BYTES + string_bytes) || report;
+    return 0;
+};
+
+fun check_encoded(limits[bor]: heap::DataLimits, path: str, size: int): int / DataErr = {
+    if (size > limits.max_encoded_bytes) {
+        report make_data_err(path, "encoded output exceeds maximum byte limit of " + std::fmt::int_to_str(limits.max_encoded_bytes));
+    };
+    return 0;
+};
+
+fun check_depth(limits[bor]: heap::DataLimits, path: str, depth: int): int / DataErr = {
+    if (depth >= limits.max_depth) { report make_data_err(path, "data is nested too deeply"); };
+    return 0;
 };
 
 fun data_kind_name(k: int): str = {
@@ -350,11 +391,11 @@ pro from_value_inner(
     ds[mut, bor]: DataStore,
     path: str,
     seen[mut, bor]: vec[int],
-    depth: int,
+    budget[mut, bor]: DataBudget,
 ): int / DataErr = {
-    if (depth > DATA_MAX_DEPTH) {
-        report make_data_err(path, "tables are nested too deeply");
-    };
+    var[mut] text_len: int = 0;
+    when(val_in) { is(value::Value::Str(csid)) { text_len = .len(v.strings[csid].bytes); } * {} };
+    var _used: int = charge_node(budget, path, text_len) || report;
     when(val_in) {
         is(value::Value::Nil) { return data_add_nil(ds); }
         is(value::Value::Bool(b)) { return data_add_bool(ds, b); }
@@ -368,6 +409,9 @@ pro from_value_inner(
                     report make_data_err(path, "cannot convert a cyclic table");
                 };
                 si = si + 1;
+            };
+            if (.len(seen) >= budget.limits.max_depth) {
+                report make_data_err(path, "tables are nested too deeply");
             };
             seen.push(tid);
             var[mut] kfail: bol = false;
@@ -398,9 +442,10 @@ pro from_value_inner(
                 items.reserve(nkeys);
                 var[mut] i: int = 0;
                 while (i < nkeys) {
+                    var _k: int = charge_node(budget, path, 0) || report;
                     var ev: value::Value = heap::table_raw_get(v, tid, keys[i]);
                     var cpath: str = path + "[" + std::fmt::int_to_str(i + 1) + "]";
-                    var cid: int = from_value_inner(v, [bor]ev, ds, cpath, seen, depth + 1) || on(e) {
+                    var cid: int = from_value_inner(v, [bor]ev, ds, cpath, seen, budget) || on(e) {
                         var _p: opt[int] = seen.pop();
                         report e;
                     };
@@ -410,12 +455,16 @@ pro from_value_inner(
                 var _p: opt[int] = seen.pop();
                 return data_add_list(ds, [mov]items);
             };
+            if (nkeys == 0 and heap::is_marked_list(v, tid)) {
+                var _p: opt[int] = seen.pop();
+                return data_add_list(ds, {});
+            };
             var[mut] pairs: vec[DataPair] = {};
             pairs.reserve(nkeys);
             var[mut] i: int = 0;
             while (i < nkeys) {
                 var kv: value::Value = keys[i];
-                var kid: int = from_value_inner(v, [bor]kv, ds, path, seen, depth + 1) || on(e) {
+                var kid: int = from_value_inner(v, [bor]kv, ds, path, seen, budget) || on(e) {
                     var _p: opt[int] = seen.pop();
                     report e;
                 };
@@ -425,7 +474,7 @@ pro from_value_inner(
                 };
                 var cpath: str = path + describe_data_key([bor]ds, kid);
                 var ev: value::Value = heap::table_raw_get(v, tid, kv);
-                var vid: int = from_value_inner(v, [bor]ev, ds, cpath, seen, depth + 1) || on(e) {
+                var vid: int = from_value_inner(v, [bor]ev, ds, cpath, seen, budget) || on(e) {
                     var _p: opt[int] = seen.pop();
                     report e;
                 };
@@ -445,18 +494,32 @@ pro from_value_inner(
 };
 
 pro[exp] data_from_value(v[bor]: heap::Vm, val_in[bor]: value::Value): DataStore / DataErr = {
+    var out: DataStore = data_from_value_with_limits(v, val_in, heap::default_data_limits()) || report;
+    return out;
+};
+
+pro[exp] data_from_value_with_limits(v[bor]: heap::Vm, val_in[bor]: value::Value, limits: heap::DataLimits): DataStore / DataErr = {
     var[mut] ds: DataStore = new_data_store();
     var[mut] seen: vec[int] = {};
-    var root: int = from_value_inner(v, val_in, [mut, bor]ds, "", [mut, bor]seen, 0) || report;
+    var[mut] budget: DataBudget = new_budget(limits);
+    var root: int = from_value_inner(v, val_in, [mut, bor]ds, "", [mut, bor]seen, [mut, bor]budget) || report;
     ds.root = root;
     return ds;
 };
 
 // Convert DataStore node into fresh Lua values (refusing nil inside lists).
-pro to_value_inner(v[mut, bor]: heap::Vm, ds[bor]: DataStore, nid: int, path: str, depth: int): value::Value / DataErr = {
-    if (depth > DATA_MAX_DEPTH) {
+pro to_value_inner(
+    v[mut, bor]: heap::Vm,
+    ds[bor]: DataStore,
+    nid: int,
+    path: str,
+    depth: int,
+    budget[mut, bor]: DataBudget,
+): value::Value / DataErr = {
+    if (depth >= budget.limits.max_depth) {
         report make_data_err(path, "data is nested too deeply");
     };
+    var _used: int = charge_node(budget, path, .len(ds.nodes[nid].bytes)) || report;
     var k: int = ds.nodes[nid].kind;
     when(k) {
         case(DATA_NIL) { return value::Value::Nil; }
@@ -469,6 +532,7 @@ pro to_value_inner(v[mut, bor]: heap::Vm, ds[bor]: DataStore, nid: int, path: st
         }
         case(DATA_LIST) {
             var n: int = .len(ds.nodes[nid].items);
+            if (n == 0) { return value::Value::Table(heap::empty_marked(v, true)); };
             var tid: int = heap::table_new(v, n, 0);
             var[mut] i: int = 0;
             while (i < n) {
@@ -476,7 +540,7 @@ pro to_value_inner(v[mut, bor]: heap::Vm, ds[bor]: DataStore, nid: int, path: st
                 if (ds.nodes[cid].kind == DATA_NIL) {
                     report make_data_err(path + "[" + std::fmt::int_to_str(i + 1) + "]", "a list cannot contain nil");
                 };
-                var cv: value::Value = to_value_inner(v, ds, cid, path + "[" + std::fmt::int_to_str(i + 1) + "]", depth + 1) || report;
+                var cv: value::Value = to_value_inner(v, ds, cid, path + "[" + std::fmt::int_to_str(i + 1) + "]", depth + 1, budget) || report;
                 var _s: int = heap::table_raw_set(v, tid, value::Value::Int(i + 1), cv) || on(e) {
                     report make_data_err(path, e);
                 };
@@ -486,14 +550,15 @@ pro to_value_inner(v[mut, bor]: heap::Vm, ds[bor]: DataStore, nid: int, path: st
         }
         case(DATA_MAP) {
             var n: int = .len(ds.nodes[nid].pairs);
+            if (n == 0) { return value::Value::Table(heap::empty_marked(v, false)); };
             var tid: int = heap::table_new(v, 0, n);
             var[mut] i: int = 0;
             while (i < n) {
                 var kid: int = ds.nodes[nid].pairs[i].key;
                 var vid: int = ds.nodes[nid].pairs[i].val;
-                var kv: value::Value = to_value_inner(v, ds, kid, path, depth + 1) || report;
                 var cpath: str = path + describe_data_key(ds, kid);
-                var vv: value::Value = to_value_inner(v, ds, vid, cpath, depth + 1) || report;
+                var kv: value::Value = to_value_inner(v, ds, kid, cpath, depth + 1, budget) || report;
+                var vv: value::Value = to_value_inner(v, ds, vid, cpath, depth + 1, budget) || report;
                 var _s: int = heap::table_raw_set(v, tid, kv, vv) || on(e) {
                     report make_data_err(cpath, e);
                 };
@@ -507,11 +572,17 @@ pro to_value_inner(v[mut, bor]: heap::Vm, ds[bor]: DataStore, nid: int, path: st
 };
 
 pro[exp] data_to_value(v[mut, bor]: heap::Vm, ds[bor]: DataStore, nid: int): value::Value / DataErr = {
-    var rv: value::Value = to_value_inner(v, ds, nid, "", 0) || report;
+    var rv: value::Value = data_to_value_with_limits(v, ds, nid, heap::default_data_limits()) || report;
     return rv;
 };
 
-// Canonical ASCII encoding matching luna-functional-1 (n/t/f/i..;/d..;/s..:/l..e/m..e).
+pro[exp] data_to_value_with_limits(v[mut, bor]: heap::Vm, ds[bor]: DataStore, nid: int, limits: heap::DataLimits): value::Value / DataErr = {
+    var[mut] budget: DataBudget = new_budget(limits);
+    var rv: value::Value = to_value_inner(v, ds, nid, "", 0, [mut, bor]budget) || report;
+    return rv;
+};
+
+// Canonical ASCII encoding matching the luna-functional formats (n/t/f/i..;/d..;/s..:/l..e/m..e).
 pro canon_push_hex16(out[mut, bor]: vec[u8], bits: int): non = {
     var digits: str = "0123456789abcdef";
     var[mut] shift: int = 60;
@@ -523,7 +594,9 @@ pro canon_push_hex16(out[mut, bor]: vec[u8], bits: int): non = {
     return;
 };
 
-pro encode_canon_inner(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8]): non = {
+// Stops descending once `out` is longer than `max_out`, so an over-long output stays bounded.
+pro encode_canon_inner(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8], max_out: int): non = {
+    if (.len(out) > max_out) { return; };
     var k: int = ds.nodes[nid].kind;
     when(k) {
         case(DATA_NIL) { out.push(value::to_u8(110)); } // 'n'
@@ -553,7 +626,7 @@ pro encode_canon_inner(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8]): no
             var n: int = .len(ds.nodes[nid].items);
             var[mut] i: int = 0;
             while (i < n) {
-                encode_canon_inner(ds, ds.nodes[nid].items[i], out);
+                encode_canon_inner(ds, ds.nodes[nid].items[i], out, max_out);
                 i = i + 1;
             };
             out.push(value::to_u8(101)); // 'e'
@@ -563,8 +636,8 @@ pro encode_canon_inner(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8]): no
             var n: int = .len(ds.nodes[nid].pairs);
             var[mut] i: int = 0;
             while (i < n) {
-                encode_canon_inner(ds, ds.nodes[nid].pairs[i].key, out);
-                encode_canon_inner(ds, ds.nodes[nid].pairs[i].val, out);
+                encode_canon_inner(ds, ds.nodes[nid].pairs[i].key, out, max_out);
+                encode_canon_inner(ds, ds.nodes[nid].pairs[i].val, out, max_out);
                 i = i + 1;
             };
             out.push(value::to_u8(101)); // 'e'
@@ -576,12 +649,20 @@ pro encode_canon_inner(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8]): no
 
 pro[exp] data_canonical(ds[bor]: DataStore, nid: int): vec[u8] = {
     var[mut] out: vec[u8] = {};
-    encode_canon_inner(ds, nid, [mut, bor]out);
+    encode_canon_inner(ds, nid, [mut, bor]out, 9223372036854775807);
+    return out;
+};
+
+pro[exp] data_canonical_with_limits(ds[bor]: DataStore, nid: int, limits: heap::DataLimits): vec[u8] / DataErr = {
+    var[mut] out: vec[u8] = {};
+    encode_canon_inner(ds, nid, [mut, bor]out, limits.max_encoded_bytes);
+    var _used: int = check_encoded([bor]limits, "", .len(out)) || report;
     return out;
 };
 
 typ CanonCur: rec = {
     cpos: int,
+    budget: DataBudget,
 };
 
 pro canon_read_until(src[bor]: vec[u8], cur[mut, bor]: CanonCur, end_b: int): str / DataErr = {
@@ -638,7 +719,8 @@ fun canon_parse_hex64(s: str): opt[int] = {
 };
 
 pro decode_canon_inner(src[bor]: vec[u8], cur[mut, bor]: CanonCur, ds[mut, bor]: DataStore, depth: int): int / DataErr = {
-    if (depth >= DATA_MAX_DEPTH) { report make_data_err("", "canonical data is nested too deeply"); };
+    if (depth >= cur.budget.limits.max_depth) { report make_data_err("", "canonical data is nested too deeply"); };
+    var _used: int = charge_node([mut, bor]cur.budget, "", 0) || report;
     if (cur.cpos >= .len(src)) { report make_data_err("", "canonical data ends early"); };
     var tag: int = value::u8_to_int(src[cur.cpos]);
     cur.cpos = cur.cpos + 1;
@@ -671,6 +753,7 @@ pro decode_canon_inner(src[bor]: vec[u8], cur[mut, bor]: CanonCur, ds[mut, bor]:
             var[mut] n: int = -1;
             when(lo) { on(lv) { n = lv; } * {} };
             if (n < 0 or cur.cpos + n > .len(src)) { report make_data_err("", "canonical data ends early"); };
+            var _grown: int = charge_bytes([mut, bor]cur.budget, "", n) || report;
             var sl: vec[u8] = value::bytes_slice(src, cur.cpos, cur.cpos + n);
             cur.cpos = cur.cpos + n;
             return data_add_bytes(ds, [mov]sl);
@@ -709,8 +792,13 @@ pro decode_canon_inner(src[bor]: vec[u8], cur[mut, bor]: CanonCur, ds[mut, bor]:
 };
 
 pro[exp] data_from_canonical(src[bor]: vec[u8]): DataStore / DataErr = {
+    var out: DataStore = data_from_canonical_with_limits(src, heap::default_data_limits()) || report;
+    return out;
+};
+
+pro[exp] data_from_canonical_with_limits(src[bor]: vec[u8], limits: heap::DataLimits): DataStore / DataErr = {
     var[mut] ds: DataStore = new_data_store();
-    var[mut] cur: CanonCur = { cpos = 0 };
+    var[mut] cur: CanonCur = { cpos = 0, budget = new_budget(limits) };
     var root: int = decode_canon_inner(src, [mut, bor]cur, [mut, bor]ds, 0) || report;
     if (cur.cpos != .len(src)) { report make_data_err("", "trailing bytes after canonical data"); };
     ds.root = root;
@@ -756,8 +844,30 @@ fun json_indent(depth: int): str = {
     return out;
 };
 
-pro encode_json_inner(ds[bor]: DataStore, nid: int, pretty: bol, depth: int, path: str, out[mut, bor]: vec[u8]): int / DataErr = {
-    if (depth > DATA_MAX_DEPTH) { report make_data_err(path, "value is nested too deeply"); };
+pro encode_json_inner(
+    ds[bor]: DataStore,
+    nid: int,
+    pretty: bol,
+    depth: int,
+    path: str,
+    out[mut, bor]: vec[u8],
+    limits[bor]: heap::DataLimits,
+): int / DataErr = {
+    var _d: int = check_depth(limits, path, depth) || report;
+    var _n: int = encode_json_node(ds, nid, pretty, depth, path, out, limits) || report;
+    var _used: int = check_encoded(limits, path, .len(out)) || report;
+    return 0;
+};
+
+pro encode_json_node(
+    ds[bor]: DataStore,
+    nid: int,
+    pretty: bol,
+    depth: int,
+    path: str,
+    out[mut, bor]: vec[u8],
+    limits[bor]: heap::DataLimits,
+): int / DataErr = {
     var k: int = ds.nodes[nid].kind;
     when(k) {
         case(DATA_NIL) { value::bytes_push_str(out, "null"); return 0; }
@@ -798,7 +908,7 @@ pro encode_json_inner(ds[bor]: DataStore, nid: int, pretty: bol, depth: int, pat
                 if (i > 0) { out.push(value::to_u8(44)); };
                 if (pretty) { value::bytes_push_str(out, "\n" + json_indent(depth + 1)); };
                 var cid: int = ds.nodes[nid].items[i];
-                var _r: int = encode_json_inner(ds, cid, pretty, depth + 1, path + "[" + std::fmt::int_to_str(i + 1) + "]", out) || report;
+                var _r: int = encode_json_inner(ds, cid, pretty, depth + 1, path + "[" + std::fmt::int_to_str(i + 1) + "]", out, limits) || report;
                 i = i + 1;
             };
             if (pretty) { value::bytes_push_str(out, "\n" + json_indent(depth)); };
@@ -827,7 +937,7 @@ pro encode_json_inner(ds[bor]: DataStore, nid: int, pretty: bol, depth: int, pat
                 value::bytes_push_str(out, json_quote_str(kus));
                 if (pretty) { value::bytes_push_str(out, ": "); } else { out.push(value::to_u8(58)); };
                 var cpath: str = path + describe_data_key(ds, kid);
-                var _r: int = encode_json_inner(ds, vid, pretty, depth + 1, cpath, out) || report;
+                var _r: int = encode_json_inner(ds, vid, pretty, depth + 1, cpath, out, limits) || report;
                 i = i + 1;
             };
             if (pretty) { value::bytes_push_str(out, "\n" + json_indent(depth)); };
@@ -840,8 +950,13 @@ pro encode_json_inner(ds[bor]: DataStore, nid: int, pretty: bol, depth: int, pat
 };
 
 pro[exp] data_to_json(ds[bor]: DataStore, nid: int, pretty: bol): str / DataErr = {
+    var text: str = data_to_json_with_limits(ds, nid, pretty, heap::default_data_limits()) || report;
+    return text;
+};
+
+pro[exp] data_to_json_with_limits(ds[bor]: DataStore, nid: int, pretty: bol, limits: heap::DataLimits): str / DataErr = {
     var[mut] out: vec[u8] = {};
-    var _r: int = encode_json_inner(ds, nid, pretty, 0, "", [mut, bor]out) || report;
+    var _r: int = encode_json_inner(ds, nid, pretty, 0, "", [mut, bor]out, [bor]limits) || report;
     return .str_from_bytes([mov]out);
 };
 
@@ -849,6 +964,7 @@ pro[exp] data_to_json(ds[bor]: DataStore, nid: int, pretty: bol): str / DataErr 
 typ JsonParser: rec = {
     pos: int,
     line: int,
+    budget: DataBudget,
 };
 
 pro json_skip_ws(src[bor]: vec[u8], jp[mut, bor]: JsonParser): non = {
@@ -949,7 +1065,8 @@ pro json_parse_string(src[bor]: vec[u8], jp[mut, bor]: JsonParser): vec[u8] / Da
 };
 
 pro json_parse_value(src[bor]: vec[u8], jp[mut, bor]: JsonParser, ds[mut, bor]: DataStore, depth: int): int / DataErr = {
-    if (depth > DATA_MAX_DEPTH) { report make_data_err("", "JSON nested too deeply"); };
+    if (depth >= jp.budget.limits.max_depth) { report make_data_err("", "JSON is nested too deeply"); };
+    var _used: int = charge_node([mut, bor]jp.budget, "", 0) || report;
     json_skip_ws(src, jp);
     var n: int = .len(src);
     if (jp.pos >= n) { report make_data_err("", "unexpected end of JSON input"); };
@@ -978,6 +1095,7 @@ pro json_parse_value(src[bor]: vec[u8], jp[mut, bor]: JsonParser, ds[mut, bor]: 
     };
     if (c == 34) {
         var sb: vec[u8] = json_parse_string(src, jp) || report;
+        var _grown: int = charge_bytes([mut, bor]jp.budget, "", .len(sb)) || report;
         return data_add_bytes(ds, [mov]sb);
     };
     if (c == 91) {
@@ -1104,8 +1222,13 @@ pro json_parse_value(src[bor]: vec[u8], jp[mut, bor]: JsonParser, ds[mut, bor]: 
 };
 
 pro[exp] data_from_json(text: str): DataStore / DataErr = {
+    var out: DataStore = data_from_json_with_limits(text, heap::default_data_limits()) || report;
+    return out;
+};
+
+pro[exp] data_from_json_with_limits(text: str, limits: heap::DataLimits): DataStore / DataErr = {
     var src: vec[u8] = .str_bytes(text);
-    var[mut] jp: JsonParser = { pos = 0, line = 1 };
+    var[mut] jp: JsonParser = { pos = 0, line = 1, budget = new_budget(limits) };
     var[mut] ds: DataStore = new_data_store();
     var root: int = json_parse_value([bor]src, [mut, bor]jp, [mut, bor]ds, 0) || report;
     json_skip_ws([bor]src, [mut, bor]jp);

@@ -1,0 +1,223 @@
+// Fuel-bounded calls, event callbacks and the restricted `require`.
+
+// Run source on `v` and return its first result, or a string value "error: ...".
+pro[] eval_first(v[mut, bor]: libluna::heap::Vm, src: str): libluna::value::Value = {
+    var[mut] problem: str = "";
+    var nothing: vec[libluna::value::Value] = {};
+    var out: vec[libluna::value::Value] = libluna::stdlib::run_lua_source(v, src, "=test") || on(e) {
+        problem = "error: " + e.msg;
+        nothing
+    };
+    if (.len(problem) > 0) {
+        std::io::echo_str("     " + problem);
+        return libluna::value::Value::Nil;
+    };
+    if (.len(out) == 0) { return libluna::value::Value::Nil; };
+    return out[0];
+};
+
+fun first_text(v[bor]: libluna::heap::Vm, values[bor]: vec[libluna::value::Value]): str = {
+    if (.len(values) == 0) { return "(none)"; };
+    var first: libluna::value::Value = values[0];
+    return libluna::vm::value_to_string_raw(v, [bor]first);
+};
+
+// Results of an emission as "a,b,c", with the message of each callback that failed.
+fun emitted_text(v[bor]: libluna::heap::Vm, results[bor]: vec[libluna::stdlib::EventResult]): str = {
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < .len(results)) {
+        if (i > 0) { out = out + ","; };
+        if (results[i].ok) {
+            var values: vec[libluna::value::Value] = results[i].values;
+            out = out + first_text(v, [bor]values);
+        } else {
+            out = out + "!" + results[i].err.msg;
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+pro[] fuel_outcome(v[mut, bor]: libluna::heap::Vm, src: str, fuel: int): str = {
+    var[mut] problem: str = "";
+    var nothing: libluna::stdlib::FuelCall = { values = {}, fuel_left = -1 };
+    var out: libluna::stdlib::FuelCall = libluna::stdlib::execute_with_fuel(v, src, "=fuel", fuel) || on(e) {
+        problem = e.msg;
+        nothing
+    };
+    if (.len(problem) > 0) { return problem; };
+    if (out.fuel_left < 0 or out.fuel_left >= fuel) { return "fuel was not used"; };
+    var values: vec[libluna::value::Value] = out.values;
+    return first_text([bor]v, [bor]values);
+};
+
+pro[] test_embedding(): int = {
+    var[mut] bad: int = 0;
+
+    var[mut] v: libluna::heap::Vm = libluna::stdlib::new_core_vm();
+    bad = bad + expect_true("execute_with_fuel returns values and remaining fuel", fuel_outcome([mut, bor]v, "return 20 + 22", 10000) == "42");
+    bad = bad + expect_true("execute_with_fuel stops an endless loop",
+        fuel_outcome([mut, bor]v, "while true do end", 50000) == "execution exceeded instruction budget of 50000");
+    bad = bad + expect_true("the state is usable after running out of fuel", fuel_outcome([mut, bor]v, "return 'again'", 10000) == "again");
+    bad = bad + expect_true("fuel limits end with the call", not v.fuel_enabled);
+    libluna::heap::gc_collect([mut, bor]v);
+    v.mem_base_bytes = v.mem_bytes;
+    v.memory_limit = 2097152;
+    bad = bad + expect_true("execute_with_fuel stops a memory runaway",
+        fuel_outcome([mut, bor]v, "local t = {} for i = 1, 10000000 do t[i] = { i } end return t", 1073741824)
+        == "execution exceeded memory limit of 2097152 bytes");
+
+    var[mut] h: libluna::heap::Vm = libluna::stdlib::new_core_vm();
+    var app_tid: int = libluna::heap::table_new([mut, bor]h, 0, 4);
+    libluna::stdlib::event_install([mut, bor]h, app_tid);
+    libluna::heap::set_global_str([mut, bor]h, "app", libluna::value::Value::Table(app_tid));
+    var read_log: libluna::value::Value = eval_first([mut, bor]h,
+        "local log = {}\n"
+        + "local second_id\n"
+        + "app.on('tick', function(n) log[#log + 1] = 'first:' .. n if n == 2 then app.off(second_id) end return n * 10 end)\n"
+        + "second_id = app.on('tick', function(n) log[#log + 1] = 'second:' .. n return n * 100 end)\n"
+        + "app.once('tick', function(n) log[#log + 1] = 'once:' .. n return 999 end)\n"
+        + "app.on('loop', function() while true do end end)\n"
+        + "app.on('text', function(s) return s .. string.rep('x', 3) end)\n"
+        + "app.on('text', function(s) collectgarbage('collect') return s .. '!' end)\n"
+        + "app.on('text', function() error('broken', 0) end)\n"
+        + "assert(not pcall(app.on, 'tick', 1) and not pcall(app.on) and app.off(12345) == false)\n"
+        + "return function() return table.concat(log, ',') end\n");
+    h.gc_roots.push(read_log);
+    libluna::heap::gc_collect([mut, bor]h);
+    libluna::heap::gc_collect([mut, bor]h);
+    bad = bad + expect_true("event callbacks survive garbage collection", libluna::stdlib::event_count([bor]h, "tick") == 3);
+
+    var one: vec[libluna::value::Value] = { libluna::value::Value::Int(1) };
+    var two: vec[libluna::value::Value] = { libluna::value::Value::Int(2) };
+    var no_args: vec[libluna::value::Value] = {};
+    var round1: vec[libluna::stdlib::EventResult] = libluna::stdlib::event_emit([mut, bor]h, "tick", [bor]one);
+    bad = bad + expect_true("emit runs callbacks in registration order", emitted_text([bor]h, [bor]round1) == "10,100,999");
+    bad = bad + expect_true("once callbacks are removed", libluna::stdlib::event_count([bor]h, "tick") == 2);
+    var round2: vec[libluna::stdlib::EventResult] = libluna::stdlib::event_emit([mut, bor]h, "tick", [bor]two);
+    bad = bad + expect_true("a callback removed during an emission is skipped", emitted_text([bor]h, [bor]round2) == "20");
+    var logged: vec[libluna::value::Value] = libluna::stdlib::call_value([mut, bor]h, read_log, [bor]no_args) || on(_e) { no_args };
+    bad = bad + expect_true("call_value calls a kept Lua function", first_text([bor]h, [bor]logged) == "first:1,second:1,once:1,first:2");
+
+    var loops: vec[libluna::stdlib::EventResult] = libluna::stdlib::event_emit_with_fuel([mut, bor]h, "loop", [bor]no_args, 10000);
+    bad = bad + expect_true("emit_with_fuel bounds each callback", emitted_text([bor]h, [bor]loops) == "!execution exceeded instruction budget of 10000");
+    var text_sid: int = libluna::heap::intern_str([mut, bor]h, "arg");
+    var text_args: vec[libluna::value::Value] = { libluna::value::Value::Str(text_sid) };
+    var texts: vec[libluna::stdlib::EventResult] = libluna::stdlib::event_emit([mut, bor]h, "text", [bor]text_args);
+    bad = bad + expect_true("emission arguments and results stay alive", emitted_text([bor]h, [bor]texts) == "argxxx,arg!,!broken");
+
+    var gone: bol = libluna::stdlib::event_unregister([mut, bor]h, 999999);
+    libluna::stdlib::event_clear([mut, bor]h, "text");
+    var left: int = libluna::stdlib::event_total([bor]h);
+    libluna::stdlib::event_clear_all([mut, bor]h);
+    bad = bad + expect_true("callbacks can be cleared by event and entirely", not gone and left == 2 and libluna::stdlib::event_total([bor]h) == 0);
+    return bad;
+};
+
+fun virtual_source(name: str): str = {
+    if (name == "hello") { return "return { msg = 'hi' }"; };
+    if (name == "cycle.a") { return "return require('cycle.b')"; };
+    if (name == "cycle.b") { return "return require('cycle.a')"; };
+    if (name == "fail_once") { return "error('boom')"; };
+    if (name == "large") { return "return '" + std::strn::repeat("x", 600) + "'"; };
+    return "";
+};
+
+pro[] virtual_modules(name: str): libluna::heap::ModuleSource = {
+    var text: str = virtual_source(name);
+    if (.len(text) == 0) { return { found = false, source = {}, reason = "no virtual module '" + name + "'" }; };
+    return { found = true, source = .str_bytes(text), reason = "" };
+};
+
+pro[] restricted_ok(label: str, cfg: libluna::heap::PackageConfig, src: str): int = {
+    var[mut] v: libluna::heap::Vm = libluna::stdlib::new_core_vm();
+    libluna::stdlib::load_package_with([mut, bor]v, cfg);
+    var result: libluna::value::Value = eval_first([mut, bor]v, src);
+    return expect_true(label, libluna::value::is_truthy([bor]result));
+};
+
+pro[] test_restricted_package(): int = {
+    var[mut] bad: int = 0;
+    var base: str = "/tmp/libluna-fol-test-package";
+    var _rm0: int = .remove_dir_all(base);
+    var root: str = base + "/root";
+    var _md: int = .make_dir(root + "/nested");
+    var _w1: int = .write_file(root + "/a.lua", "return { v = 1 }");
+    var _w2: int = .write_file(root + "/nested/init.lua", "return { v = 2 }");
+    var _w3: int = .write_file(root + "/bin.lua", .str_from_bytes({ 27 }) + "Luna");
+    var _w4: int = .write_file(root + "/big.lua", std::strn::repeat("x", 2048));
+    var _w5: int = .write_file(base + "/secret.lua", "return { secret = true }");
+    var _ln: int = std::fs::make_link(base + "/secret.lua", root + "/escape.lua");
+
+    var[mut] cfg: libluna::heap::PackageConfig = libluna::heap::restricted_package();
+    cfg.roots = { root };
+    cfg.max_module_bytes = 512;
+    bad = bad + restricted_ok("restricted package confines modules to its roots", cfg,
+        "local a = require('a')\n"
+        + "local n = require('nested')\n"
+        + "local function fails(name, needle) local ok, err = pcall(require, name) return not ok and tostring(err):find(needle, 1, true) ~= nil end\n"
+        + "local ok_mutate = pcall(function() package.searchers[1] = nil end)\n"
+        + "package.path = '/etc/?.lua'\n"
+        + "package.searchers = {}\n"
+        + "return a.v == 1 and n.v == 2 and package.searchpath == nil\n"
+        + "  and fails('../secret', 'invalid restricted module name') and fails('/etc/hosts', 'invalid restricted module name')\n"
+        + "  and fails('', 'invalid restricted module name') and fails('a..b', 'invalid restricted module name')\n"
+        + "  and fails('escape', \"no file 'escape.lua'\") and fails('bin', 'binary chunks') and fails('big', 'maximum size of 512 bytes')\n"
+        + "  and not ok_mutate and require('a') == a\n");
+
+    var[mut] open_cfg: libluna::heap::PackageConfig = libluna::heap::restricted_package();
+    open_cfg.roots = { root };
+    open_cfg.freeze_path = false;
+    open_cfg.freeze_searchers = false;
+    open_cfg.allow_searchpath = true;
+    bad = bad + restricted_ok("restricted package options can be relaxed", open_cfg,
+        "package.path = 'nested/?.lua'\n"
+        + "local up = pcall(require, 'a')\n"
+        + "table.insert(package.searchers, function(name) return function() return 'made ' .. name end end)\n"
+        + "return not up and require('init').v == 2 and require('other') == 'made other' and package.searchpath('a', '"
+        + root + "/?.lua') ~= nil\n");
+
+    var[mut] virtual_cfg: libluna::heap::PackageConfig = libluna::heap::restricted_package();
+    virtual_cfg.has_loader = true;
+    virtual_cfg.loader = virtual_modules;
+    virtual_cfg.max_module_bytes = 512;
+    bad = bad + restricted_ok("restricted package loads host modules and detects cycles", virtual_cfg,
+        "local h = require('hello')\n"
+        + "local cycle_ok, cycle_err = pcall(require, 'cycle.a')\n"
+        + "local fail1 = pcall(require, 'fail_once')\n"
+        + "local fail2, fail2_err = pcall(require, 'fail_once')\n"
+        + "local big_ok, big_err = pcall(require, 'large')\n"
+        + "local none_ok, none_err = pcall(require, 'missing')\n"
+        + "return h.msg == 'hi' and not cycle_ok and tostring(cycle_err):find('loop or previous error', 1, true) ~= nil\n"
+        + "  and not fail1 and not fail2 and tostring(fail2_err):find('boom', 1, true) ~= nil\n"
+        + "  and not big_ok and tostring(big_err):find(\"module 'large' exceeds maximum size of 512 bytes\", 1, true) ~= nil\n"
+        + "  and not none_ok and tostring(none_err):find(\"no virtual module 'missing'\", 1, true) ~= nil\n");
+
+    bad = bad + run_lua_ok("require detects cycles and releases names after errors",
+        "package.preload.a = function() return require('b') end\n"
+        + "package.preload.b = function() return require('a') end\n"
+        + "for _ = 1, 2 do\n"
+        + "  local ok, err = pcall(require, 'a')\n"
+        + "  assert(not ok and err:find(\"loop or previous error loading module 'a'\", 1, true), err)\n"
+        + "end\n"
+        + "local tries = 0\n"
+        + "package.preload.late = function() tries = tries + 1 if tries < 3 then error('not yet') end return tries end\n"
+        + "assert(not pcall(require, 'late'))\n"
+        + "local co = coroutine.create(function() return require('late') end)\n"
+        + "assert(not coroutine.resume(co))\n"
+        + "assert(require('late') == 3 and require('late') == 3 and tries == 3)\n"
+        + "assert(not pcall(require, 'absent') and not pcall(require, 'absent'))\n"
+        + "package.preload.slow = function() coroutine.yield() return 1 end\n"
+        + "local pending = coroutine.create(function() return require('slow') end)\n"
+        + "assert(coroutine.resume(pending) and not pcall(require, 'slow') and coroutine.close(pending))\n"
+        + "local again = coroutine.wrap(function() return require('slow') end) again()\n"
+        + "assert(again() == 1)\n");
+
+    var[mut] sealed: libluna::heap::Vm = libluna::functional::new_functional_vm() || on(_e) { libluna::heap::new_vm() };
+    var[mut] refused: bol = false;
+    var _p: int = libluna::stdlib::try_load_package_with([mut, bor]sealed, libluna::heap::restricted_package()) || on(_e) { refused = true; 0 };
+    bad = bad + expect_true("functional states refuse the restricted package", refused);
+    var _rm1: int = .remove_dir_all(base);
+    return bad;
+};

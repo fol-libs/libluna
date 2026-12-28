@@ -204,7 +204,28 @@ pro toml_write_header(out[mut, bor]: vec[u8], header[bor]: vec[str], is_arr: bol
     return 0;
 };
 
-pro toml_write_inline(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8], path: str): int / DataErr = {
+pro toml_write_inline(
+    ds[bor]: DataStore,
+    nid: int,
+    out[mut, bor]: vec[u8],
+    path: str,
+    depth: int,
+    limits[bor]: heap::DataLimits,
+): int / DataErr = {
+    var _d: int = check_depth(limits, path, depth) || report;
+    var _n: int = toml_write_inline_node(ds, nid, out, path, depth, limits) || report;
+    var _used: int = check_encoded(limits, path, .len(out)) || report;
+    return 0;
+};
+
+pro toml_write_inline_node(
+    ds[bor]: DataStore,
+    nid: int,
+    out[mut, bor]: vec[u8],
+    path: str,
+    depth: int,
+    limits[bor]: heap::DataLimits,
+): int / DataErr = {
     var k: int = ds.nodes[nid].kind;
     if (k == DATA_NIL) {
         report make_data_err(path, "TOML cannot represent nil");
@@ -240,7 +261,7 @@ pro toml_write_inline(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8], path
             if (i > 0) { value::bytes_push_str(out, ", "); };
             var sub_path: str = path + "[" + std::fmt::int_to_str(i + 1) + "]";
             var item_id: int = ds.nodes[nid].items[i];
-            var _ok: int = toml_write_inline(ds, item_id, out, sub_path) || report;
+            var _ok: int = toml_write_inline(ds, item_id, out, sub_path, depth + 1, limits) || report;
             i = i + 1;
         };
         value::bytes_push_str(out, "]");
@@ -257,7 +278,7 @@ pro toml_write_inline(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8], path
             if (i > 0) { value::bytes_push_str(out, ", "); } else { value::bytes_push_str(out, " "); };
             var kt: str = toml_encode_key(ds, kid, sub_path) || report;
             value::bytes_push_str(out, kt + " = ");
-            var _ok: int = toml_write_inline(ds, vid, out, sub_path) || report;
+            var _ok: int = toml_write_inline(ds, vid, out, sub_path, depth + 1, limits) || report;
             i = i + 1;
         };
         if (n == 0) { value::bytes_push_str(out, "}"); } else { value::bytes_push_str(out, " }"); };
@@ -272,7 +293,10 @@ pro toml_write_table(
     header[mut, bor]: vec[str],
     out[mut, bor]: vec[u8],
     path: str,
+    depth: int,
+    limits[bor]: heap::DataLimits,
 ): int / DataErr = {
+    var _d: int = check_depth(limits, path, depth) || report;
     var n: int = .len(ds.nodes[map_nid].pairs);
     var[mut] i: int = 0;
     while (i < n) {
@@ -282,8 +306,9 @@ pro toml_write_table(
             var sub_path: str = path + describe_data_key(ds, kid);
             var kt: str = toml_encode_key(ds, kid, sub_path) || report;
             value::bytes_push_str(out, kt + " = ");
-            var _ok: int = toml_write_inline(ds, vid, out, sub_path) || report;
+            var _ok: int = toml_write_inline(ds, vid, out, sub_path, depth + 1, limits) || report;
             value::bytes_push_str(out, "\n");
+            var _used: int = check_encoded(limits, sub_path, .len(out)) || report;
         };
         i = i + 1;
     };
@@ -305,8 +330,9 @@ pro toml_write_table(
                 };
                 if (has_inline) {
                     var _h: int = toml_write_header(out, [bor]header, false);
+                    var _used: int = check_encoded(limits, sub_path, .len(out)) || report;
                 };
-                var _ok: int = toml_write_table(ds, vid, header, out, sub_path) || report;
+                var _ok: int = toml_write_table(ds, vid, header, out, sub_path, depth + 1, limits) || report;
             } else if (ds.nodes[vid].kind == DATA_LIST) {
                 var ln: int = .len(ds.nodes[vid].items);
                 var[mut] li: int = 0;
@@ -314,8 +340,9 @@ pro toml_write_table(
                     var elem_id: int = ds.nodes[vid].items[li];
                     if (ds.nodes[elem_id].kind == DATA_MAP) {
                         var _h: int = toml_write_header(out, [bor]header, true);
+                        var _used: int = check_encoded(limits, sub_path, .len(out)) || report;
                         var ep: str = sub_path + "[" + std::fmt::int_to_str(li + 1) + "]";
-                        var _ok: int = toml_write_table(ds, elem_id, header, out, ep) || report;
+                        var _ok: int = toml_write_table(ds, elem_id, header, out, ep, depth + 1, limits) || report;
                     };
                     li = li + 1;
                 };
@@ -328,6 +355,11 @@ pro toml_write_table(
 };
 
 pro[exp] data_to_toml(ds[bor]: DataStore, root_nid: int): str / DataErr = {
+    var text: str = data_to_toml_with_limits(ds, root_nid, heap::default_data_limits()) || report;
+    return text;
+};
+
+pro[exp] data_to_toml_with_limits(ds[bor]: DataStore, root_nid: int, limits: heap::DataLimits): str / DataErr = {
     if (root_nid < 0 or ds.nodes[root_nid].kind != DATA_MAP) {
         var kn: str = "nil";
         if (root_nid >= 0) { kn = data_kind_name(ds.nodes[root_nid].kind); };
@@ -335,7 +367,8 @@ pro[exp] data_to_toml(ds[bor]: DataStore, root_nid: int): str / DataErr = {
     };
     var[mut] out: vec[u8] = {};
     var[mut] header: vec[str] = {};
-    var _ok: int = toml_write_table(ds, root_nid, [mut, bor]header, [mut, bor]out, "") || report;
+    var _ok: int = toml_write_table(ds, root_nid, [mut, bor]header, [mut, bor]out, "", 0, [bor]limits) || report;
+    var _used: int = check_encoded([bor]limits, "", .len(out)) || report;
     return .str_from_bytes(out);
 };
 
@@ -416,20 +449,30 @@ fun yaml_key(ds[bor]: DataStore, kid: int, path: str): str / DataErr = {
     return fmt_quote_str(text);
 };
 
-pro yaml_write_value(ds[bor]: DataStore, nid: int, out[mut, bor]: vec[u8], indent: int, path: str): int / DataErr = {
+pro yaml_write_value(
+    ds[bor]: DataStore,
+    nid: int,
+    out[mut, bor]: vec[u8],
+    indent: int,
+    path: str,
+    depth: int,
+    limits[bor]: heap::DataLimits,
+): int / DataErr = {
+    var _d: int = check_depth(limits, path, depth) || report;
     var k: int = ds.nodes[nid].kind;
     if (k == DATA_MAP and .len(ds.nodes[nid].pairs) > 0) {
         value::bytes_push_str(out, "\n");
-        var _m: int = yaml_write_entries(ds, nid, out, indent, path, false) || report;
+        var _m: int = yaml_write_entries(ds, nid, out, indent, path, false, depth + 1, limits) || report;
         return 0;
     };
     if (k == DATA_LIST and .len(ds.nodes[nid].items) > 0) {
         value::bytes_push_str(out, "\n");
-        var _l: int = yaml_write_list(ds, nid, out, indent, path) || report;
+        var _l: int = yaml_write_list(ds, nid, out, indent, path, depth + 1, limits) || report;
         return 0;
     };
     var sc: str = yaml_scalar(ds, nid, path) || report;
     value::bytes_push_str(out, " " + sc + "\n");
+    var _used: int = check_encoded(limits, path, .len(out)) || report;
     return 0;
 };
 
@@ -440,7 +483,10 @@ pro yaml_write_entries(
     indent: int,
     path: str,
     first_inline: bol,
+    depth: int,
+    limits[bor]: heap::DataLimits,
 ): int / DataErr = {
+    var _d: int = check_depth(limits, path, depth) || report;
     var n: int = .len(ds.nodes[map_nid].pairs);
     var[mut] i: int = 0;
     while (i < n) {
@@ -452,13 +498,22 @@ pro yaml_write_entries(
         };
         var kt: str = yaml_key(ds, kid, sub_path) || report;
         value::bytes_push_str(out, kt + ":");
-        var _v: int = yaml_write_value(ds, vid, out, indent + 2, sub_path) || report;
+        var _v: int = yaml_write_value(ds, vid, out, indent + 2, sub_path, depth + 1, limits) || report;
         i = i + 1;
     };
     return 0;
 };
 
-pro yaml_write_list(ds[bor]: DataStore, list_nid: int, out[mut, bor]: vec[u8], indent: int, path: str): int / DataErr = {
+pro yaml_write_list(
+    ds[bor]: DataStore,
+    list_nid: int,
+    out[mut, bor]: vec[u8],
+    indent: int,
+    path: str,
+    depth: int,
+    limits[bor]: heap::DataLimits,
+): int / DataErr = {
+    var _d: int = check_depth(limits, path, depth) || report;
     var n: int = .len(ds.nodes[list_nid].items);
     var[mut] i: int = 0;
     while (i < n) {
@@ -468,9 +523,9 @@ pro yaml_write_list(ds[bor]: DataStore, list_nid: int, out[mut, bor]: vec[u8], i
         value::bytes_push_str(out, "-");
         if (ds.nodes[item_id].kind == DATA_MAP and .len(ds.nodes[item_id].pairs) > 0) {
             value::bytes_push_str(out, " ");
-            var _e: int = yaml_write_entries(ds, item_id, out, indent + 2, sub_path, true) || report;
+            var _e: int = yaml_write_entries(ds, item_id, out, indent + 2, sub_path, true, depth + 1, limits) || report;
         } else {
-            var _v: int = yaml_write_value(ds, item_id, out, indent + 2, sub_path) || report;
+            var _v: int = yaml_write_value(ds, item_id, out, indent + 2, sub_path, depth + 1, limits) || report;
         };
         i = i + 1;
     };
@@ -478,18 +533,24 @@ pro yaml_write_list(ds[bor]: DataStore, list_nid: int, out[mut, bor]: vec[u8], i
 };
 
 pro[exp] data_to_yaml(ds[bor]: DataStore, root_nid: int): str / DataErr = {
+    var text: str = data_to_yaml_with_limits(ds, root_nid, heap::default_data_limits()) || report;
+    return text;
+};
+
+pro[exp] data_to_yaml_with_limits(ds[bor]: DataStore, root_nid: int, limits: heap::DataLimits): str / DataErr = {
     var[mut] out: vec[u8] = {};
     if (root_nid < 0) { return "null\n"; };
     var k: int = ds.nodes[root_nid].kind;
     if (k == DATA_MAP and .len(ds.nodes[root_nid].pairs) > 0) {
-        var _m: int = yaml_write_entries(ds, root_nid, [mut, bor]out, 0, "", false) || report;
+        var _m: int = yaml_write_entries(ds, root_nid, [mut, bor]out, 0, "", false, 0, [bor]limits) || report;
         return .str_from_bytes(out);
     };
     if (k == DATA_LIST and .len(ds.nodes[root_nid].items) > 0) {
-        var _l: int = yaml_write_list(ds, root_nid, [mut, bor]out, 0, "") || report;
+        var _l: int = yaml_write_list(ds, root_nid, [mut, bor]out, 0, "", 0, [bor]limits) || report;
         return .str_from_bytes(out);
     };
     var sc: str = yaml_scalar(ds, root_nid, "") || report;
+    var _used: int = check_encoded([bor]limits, "", .len(sc) + 1) || report;
     return sc + "\n";
 };
 
@@ -527,7 +588,14 @@ fun ini_text(ds[bor]: DataStore, nid: int, path: str, forbid_eq: bol, forbid_lb:
     return text;
 };
 
-pro ini_write_entry(ds[bor]: DataStore, kid: int, vid: int, out[mut, bor]: vec[u8], path: str): int / DataErr = {
+pro ini_write_entry(
+    ds[bor]: DataStore,
+    kid: int,
+    vid: int,
+    out[mut, bor]: vec[u8],
+    path: str,
+    limits[bor]: heap::DataLimits,
+): int / DataErr = {
     var sub_path: str = path + describe_data_key(ds, kid);
     var name: str = ini_text(ds, kid, sub_path, true, true, false) || report;
     if (ds.nodes[vid].kind == DATA_LIST) {
@@ -537,16 +605,23 @@ pro ini_write_entry(ds[bor]: DataStore, kid: int, vid: int, out[mut, bor]: vec[u
             var ep: str = sub_path + "[" + std::fmt::int_to_str(i + 1) + "]";
             var val_s: str = ini_text(ds, ds.nodes[vid].items[i], ep, false, false, false) || report;
             value::bytes_push_str(out, name + "=" + val_s + "\n");
+            var _used: int = check_encoded(limits, ep, .len(out)) || report;
             i = i + 1;
         };
     } else {
         var val_s: str = ini_text(ds, vid, sub_path, false, false, false) || report;
         value::bytes_push_str(out, name + "=" + val_s + "\n");
+        var _used: int = check_encoded(limits, sub_path, .len(out)) || report;
     };
     return 0;
 };
 
 pro[exp] data_to_ini(ds[bor]: DataStore, root_nid: int): str / DataErr = {
+    var text: str = data_to_ini_with_limits(ds, root_nid, heap::default_data_limits()) || report;
+    return text;
+};
+
+pro[exp] data_to_ini_with_limits(ds[bor]: DataStore, root_nid: int, limits: heap::DataLimits): str / DataErr = {
     if (root_nid < 0 or ds.nodes[root_nid].kind != DATA_MAP) {
         var kn: str = "nil";
         if (root_nid >= 0) { kn = data_kind_name(ds.nodes[root_nid].kind); };
@@ -559,7 +634,7 @@ pro[exp] data_to_ini(ds[bor]: DataStore, root_nid: int): str / DataErr = {
         var kid: int = ds.nodes[root_nid].pairs[i].key;
         var vid: int = ds.nodes[root_nid].pairs[i].val;
         if (ds.nodes[vid].kind != DATA_MAP) {
-            var _e: int = ini_write_entry(ds, kid, vid, [mut, bor]out, "") || report;
+            var _e: int = ini_write_entry(ds, kid, vid, [mut, bor]out, "", [bor]limits) || report;
         };
         i = i + 1;
     };
@@ -572,6 +647,7 @@ pro[exp] data_to_ini(ds[bor]: DataStore, root_nid: int): str / DataErr = {
             if (.len(out) > 0) { value::bytes_push_str([mut, bor]out, "\n"); };
             var sec_name: str = ini_text(ds, kid, sp, false, false, true) || report;
             value::bytes_push_str([mut, bor]out, "[" + sec_name + "]\n");
+            var _used: int = check_encoded([bor]limits, sp, .len(out)) || report;
             var sn: int = .len(ds.nodes[vid].pairs);
             var[mut] j: int = 0;
             while (j < sn) {
@@ -580,7 +656,7 @@ pro[exp] data_to_ini(ds[bor]: DataStore, root_nid: int): str / DataErr = {
                 if (ds.nodes[svid].kind == DATA_MAP) {
                     report make_data_err(sp + describe_data_key(ds, skid), "INI sections cannot contain maps");
                 };
-                var _e: int = ini_write_entry(ds, skid, svid, [mut, bor]out, sp) || report;
+                var _e: int = ini_write_entry(ds, skid, svid, [mut, bor]out, sp, [bor]limits) || report;
                 j = j + 1;
             };
         };
@@ -760,6 +836,7 @@ pro toml_table_to_data(ta[bor]: TomlArena, tid: int, ds[mut, bor]: DataStore): i
 
 typ TomlParser: rec = {
     tpos: int,
+    budget: DataBudget,
 };
 
 fun toml_is_ctrl(b: int): bol = {
@@ -1276,22 +1353,27 @@ pro toml_parse_value(
     ds[mut, bor]: DataStore,
     depth: int,
 ): int / DataErr = {
-    if (depth > DATA_MAX_DEPTH) { report toml_fail(src, tp.tpos, "values are nested too deeply"); };
+    if (depth > tp.budget.limits.max_depth) { report toml_fail(src, tp.tpos, "values are nested too deeply"); };
+    var _used: int = charge_node([mut, bor]tp.budget, "", 0) || report;
     var b: int = toml_peek(src, tp.tpos);
     if (b == 34) {
         if (toml_starts3(src, tp.tpos, 34, 34, 34)) {
             var s: str = toml_multiline_string(src, tp, 34) || report;
+            var _grown: int = charge_bytes([mut, bor]tp.budget, "", .len(s)) || report;
             return data_add_str(ds, s);
         };
         var s: str = toml_basic_string(src, tp) || report;
+        var _grown: int = charge_bytes([mut, bor]tp.budget, "", .len(s)) || report;
         return data_add_str(ds, s);
     };
     if (b == 39) {
         if (toml_starts3(src, tp.tpos, 39, 39, 39)) {
             var s: str = toml_multiline_string(src, tp, 39) || report;
+            var _grown: int = charge_bytes([mut, bor]tp.budget, "", .len(s)) || report;
             return data_add_str(ds, s);
         };
         var s: str = toml_literal_string(src, tp) || report;
+        var _grown: int = charge_bytes([mut, bor]tp.budget, "", .len(s)) || report;
         return data_add_str(ds, s);
     };
     if (b == 91) {
@@ -1354,10 +1436,15 @@ pro toml_parse_value(
 };
 
 pro[exp] data_from_toml(text: str): DataStore / DataErr = {
+    var out: DataStore = data_from_toml_with_limits(text, heap::default_data_limits()) || report;
+    return out;
+};
+
+pro[exp] data_from_toml_with_limits(text: str, limits: heap::DataLimits): DataStore / DataErr = {
     var src: vec[u8] = .str_bytes(text);
     var[mut] start_at: int = 0;
     if (toml_starts3([bor]src, 0, 239, 187, 191)) { start_at = 3; };
-    var[mut] tp: TomlParser = { tpos = start_at };
+    var[mut] tp: TomlParser = { tpos = start_at, budget = new_budget(limits) };
     var[mut] ta: TomlArena = { tables = {} };
     var root_tid: int = toml_new_table([mut, bor]ta, false, false);
     var[mut] current: vec[str] = {};

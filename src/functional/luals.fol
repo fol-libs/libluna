@@ -1,0 +1,360 @@
+// lua-language-server (`---@meta`) definitions generated for application APIs.
+
+typ[exp] ParamSpec: rec = {
+    name: str,
+    lua_type: str,
+    optional: bol,
+    doc: opt[str],
+};
+
+typ[exp] ReturnSpec: rec = {
+    lua_type: str,
+    doc: opt[str],
+};
+
+// Signature and documentation of one generated function.
+typ[exp] FnSpec: rec = {
+    doc: opt[str],
+    params: vec[ParamSpec],
+    vararg: opt[str],
+    returns: vec[ReturnSpec],
+};
+
+con LS_NAMESPACE: int = 0;
+con LS_FUNCTION: int = 1;
+con LS_VALUE: int = 2;
+
+typ LuaLsNode: rec = {
+    name: str,
+    kind: int,
+    children: vec[int],
+    spec: FnSpec,
+    lua_type: str,
+    doc: opt[str],
+};
+
+// Tree of definitions under one global; node 0 is the global itself.
+typ[exp] LuaLs: rec = {
+    root_name: str,
+    nodes: vec[LuaLsNode],
+};
+
+fun[exp] fn_spec(): FnSpec = {
+    return { doc = nil, params = {}, vararg = nil, returns = {} };
+};
+
+pro[exp] fn_spec_doc(spec[mut, bor]: FnSpec, doc: str): non = {
+    spec.doc = doc;
+    return;
+};
+
+pro push_param(spec[mut, bor]: FnSpec, name: str, lua_type: str, optional: bol, doc: opt[str]): non = {
+    var param: ParamSpec = { name = name, lua_type = lua_type, optional = optional, doc = doc };
+    spec.params.push([mov]param);
+    return;
+};
+
+pro[exp] fn_spec_param(spec[mut, bor]: FnSpec, name: str, lua_type: str): non = {
+    push_param(spec, name, lua_type, false, nil);
+    return;
+};
+
+pro[exp] fn_spec_optional_param(spec[mut, bor]: FnSpec, name: str, lua_type: str): non = {
+    push_param(spec, name, lua_type, true, nil);
+    return;
+};
+
+pro[exp] fn_spec_param_doc(spec[mut, bor]: FnSpec, name: str, lua_type: str, doc: str): non = {
+    push_param(spec, name, lua_type, false, doc);
+    return;
+};
+
+pro[exp] fn_spec_vararg(spec[mut, bor]: FnSpec, lua_type: str): non = {
+    spec.vararg = lua_type;
+    return;
+};
+
+pro[exp] fn_spec_returns(spec[mut, bor]: FnSpec, lua_type: str): non = {
+    var ret: ReturnSpec = { lua_type = lua_type, doc = nil };
+    spec.returns.push([mov]ret);
+    return;
+};
+
+pro[exp] fn_spec_returns_doc(spec[mut, bor]: FnSpec, lua_type: str, doc: str): non = {
+    var ret: ReturnSpec = { lua_type = lua_type, doc = doc };
+    spec.returns.push([mov]ret);
+    return;
+};
+
+// Lines of a text without their terminators; a final newline does not start another line.
+fun text_lines(text: str): vec[str] = {
+    var parts: vec[str] = std::strn::split(text, "\n");
+    var[mut] out: vec[str] = {};
+    var n: int = .len(parts);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var part: str = parts[i];
+        if (i + 1 < n or .len(part) > 0) {
+            if (i + 1 < n and std::strn::ends_with(part, "\r")) {
+                out.push(.str_sub(part, 0, .len(part) - 1));
+            } else {
+                out.push(part);
+            };
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun ls_is_ident(text: str): bol = {
+    var n: int = .len(text);
+    if (n == 0) { return false; };
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = std::strn::byte_at(text, i);
+        var is_digit: bol = c >= 48 and c <= 57;
+        var is_word: bol = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95;
+        if (not is_word and (not is_digit or i == 0)) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+fun infer_list_type(ds[bor]: DataStore, nid: int): str = {
+    var n: int = .len(ds.nodes[nid].items);
+    if (n == 0) { return "any[]"; };
+    var first: str = infer_lua_type(ds, ds.nodes[nid].items[0]);
+    var[mut] i: int = 1;
+    while (i < n) {
+        if (infer_lua_type(ds, ds.nodes[nid].items[i]) != first) { return "any[]"; };
+        i = i + 1;
+    };
+    if (std::strn::find(first, " ") >= 0 or std::strn::find(first, "|") >= 0) { return "(" + first + ")[]"; };
+    return first + "[]";
+};
+
+// Up to eight identifier keys become a table shape; other string keys become `table<string, T>`.
+fun infer_map_type(ds[bor]: DataStore, nid: int): str = {
+    var n: int = .len(ds.nodes[nid].pairs);
+    if (n == 0) { return "table"; };
+    var[mut] shape: bol = n <= 8;
+    var[mut] same: bol = true;
+    var[mut] first: str = "";
+    var[mut] fields: str = "";
+    var[mut] i: int = 0;
+    while (i < n) {
+        var name: opt[str] = data_as_utf8(ds, ds.nodes[nid].pairs[i].key);
+        when(name) {
+            on(key) {
+                var val_type: str = infer_lua_type(ds, ds.nodes[nid].pairs[i].val);
+                if (i == 0) { first = val_type; } else { fields = fields + ", "; };
+                if (val_type != first) { same = false; };
+                if (not ls_is_ident(key)) { shape = false; };
+                fields = fields + key + ": " + val_type;
+            }
+            * { return "table"; }
+        };
+        i = i + 1;
+    };
+    if (shape) { return "{ " + fields + " }"; };
+    if (same) { return "table<string, " + first + ">"; };
+    return "table<string, any>";
+};
+
+// LuaLS type annotation for a data value.
+fun[exp] infer_lua_type(ds[bor]: DataStore, nid: int): str = {
+    var k: int = ds.nodes[nid].kind;
+    when(k) {
+        case(DATA_BOOL) { return "boolean"; }
+        case(DATA_INT) { return "integer"; }
+        case(DATA_FLOAT) { return "number"; }
+        case(DATA_STR) { return "string"; }
+        case(DATA_LIST) { return infer_list_type(ds, nid); }
+        case(DATA_MAP) { return infer_map_type(ds, nid); }
+        * { return "nil"; }
+    };
+    return "nil";
+};
+
+fun ls_node(name: str, kind: int): LuaLsNode = {
+    return { name = name, kind = kind, children = {}, spec = fn_spec(), lua_type = "", doc = nil };
+};
+
+fun[exp] luals_new(root_name: str): LuaLs = {
+    return { root_name = root_name, nodes = { ls_node(root_name, LS_NAMESPACE) } };
+};
+
+pro[exp] luals_doc(ls[mut, bor]: LuaLs, doc: str): non = {
+    ls.nodes[0].doc = doc;
+    return;
+};
+
+// Find or add the child `name`, keeping children in byte order of their names.
+pro ls_child(ls[mut, bor]: LuaLs, parent: int, name: str): int = {
+    var name_b: vec[u8] = .str_bytes(name);
+    var n: int = .len(ls.nodes[parent].children);
+    var[mut] kept: vec[int] = {};
+    var[mut] added: int = -1;
+    var[mut] i: int = 0;
+    while (i < n) {
+        var cid: int = ls.nodes[parent].children[i];
+        if (added < 0) {
+            var child_b: vec[u8] = .str_bytes(ls.nodes[cid].name);
+            var order: int = value::bytes_cmp([bor]name_b, [bor]child_b);
+            if (order == 0) { return cid; };
+            if (order < 0) {
+                added = .len(ls.nodes);
+                kept.push(added);
+            };
+        };
+        kept.push(cid);
+        i = i + 1;
+    };
+    if (added < 0) {
+        added = .len(ls.nodes);
+        kept.push(added);
+    };
+    ls.nodes.push(ls_node(name, LS_NAMESPACE));
+    ls.nodes[parent].children = [mov]kept;
+    return added;
+};
+
+// Put a leaf at a dotted path, turning anything on the way into a namespace.
+pro ls_insert(ls[mut, bor]: LuaLs, path: str, leaf: LuaLsNode): non = {
+    var parts: vec[str] = std::strn::split(path, ".");
+    var[mut] cur: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(parts)) {
+        if (.len(parts[i]) > 0) {
+            if (ls.nodes[cur].kind != LS_NAMESPACE) {
+                ls.nodes[cur] = ls_node(ls.nodes[cur].name, LS_NAMESPACE);
+            };
+            cur = ls_child(ls, cur, parts[i]);
+        };
+        i = i + 1;
+    };
+    if (cur > 0) {
+        var name: str = ls.nodes[cur].name;
+        ls.nodes[cur] = leaf;
+        ls.nodes[cur].name = name;
+    };
+    return;
+};
+
+pro[exp] luals_function(ls[mut, bor]: LuaLs, path: str, spec: FnSpec): non = {
+    var[mut] node: LuaLsNode = ls_node("", LS_FUNCTION);
+    node.spec = spec;
+    ls_insert(ls, path, node);
+    return;
+};
+
+pro[exp] luals_value(ls[mut, bor]: LuaLs, path: str, lua_type: str, doc: opt[str]): non = {
+    var[mut] node: LuaLsNode = ls_node("", LS_VALUE);
+    node.lua_type = lua_type;
+    node.doc = doc;
+    ls_insert(ls, path, node);
+    return;
+};
+
+pro[exp] luals_data_value(ls[mut, bor]: LuaLs, path: str, ds[bor]: DataStore, doc: opt[str]): non = {
+    luals_value(ls, path, infer_lua_type(ds, ds.root), doc);
+    return;
+};
+
+pro ls_push_doc(out[mut, bor]: vec[u8], doc: opt[str]): non = {
+    when(doc) {
+        on(text) {
+            var lines: vec[str] = text_lines(text);
+            var[mut] i: int = 0;
+            while (i < .len(lines)) {
+                value::bytes_push_str(out, "---" + lines[i] + "\n");
+                i = i + 1;
+            };
+        }
+        * {}
+    };
+    return;
+};
+
+// One annotation line, with its description when there is one.
+pro ls_push_tag(out[mut, bor]: vec[u8], tag: str, doc: opt[str]): non = {
+    value::bytes_push_str(out, tag);
+    when(doc) { on(text) { value::bytes_push_str(out, " " + text); } * {} };
+    value::bytes_push_str(out, "\n");
+    return;
+};
+
+pro ls_emit_function(ls[bor]: LuaLs, nid: int, full_name: str, out[mut, bor]: vec[u8]): non = {
+    ls_push_doc(out, ls.nodes[nid].spec.doc);
+    var[mut] names: str = "";
+    var[mut] i: int = 0;
+    while (i < .len(ls.nodes[nid].spec.params)) {
+        var param: ParamSpec = ls.nodes[nid].spec.params[i];
+        var[mut] mark: str = " ";
+        if (param.optional) { mark = "? "; };
+        ls_push_tag(out, "---@param " + param.name + mark + param.lua_type, param.doc);
+        if (i > 0) { names = names + ", "; };
+        names = names + param.name;
+        i = i + 1;
+    };
+    when(ls.nodes[nid].spec.vararg) {
+        on(vararg_type) {
+            ls_push_tag(out, "---@param ... " + vararg_type, nil);
+            if (.len(names) > 0) { names = names + ", "; };
+            names = names + "...";
+        }
+        * {}
+    };
+    i = 0;
+    while (i < .len(ls.nodes[nid].spec.returns)) {
+        var ret: ReturnSpec = ls.nodes[nid].spec.returns[i];
+        ls_push_tag(out, "---@return " + ret.lua_type, ret.doc);
+        i = i + 1;
+    };
+    value::bytes_push_str(out, "function " + full_name + "(" + names + ") end\n");
+    return;
+};
+
+pro ls_emit_namespace(ls[bor]: LuaLs, nid: int, prefix: str, out[mut, bor]: vec[u8]): non = {
+    ls_push_doc(out, ls.nodes[nid].doc);
+    value::bytes_push_str(out, "---@class " + prefix + "\n");
+    var n: int = .len(ls.nodes[nid].children);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var cid: int = ls.nodes[nid].children[i];
+        var field: str = "---@field " + ls.nodes[cid].name + " ";
+        if (ls.nodes[cid].kind == LS_NAMESPACE) {
+            ls_push_tag(out, field + prefix + "." + ls.nodes[cid].name, nil);
+        } else if (ls.nodes[cid].kind == LS_VALUE) {
+            ls_push_tag(out, field + ls.nodes[cid].lua_type, ls.nodes[cid].doc);
+        };
+        i = i + 1;
+    };
+    value::bytes_push_str(out, prefix + " = {}\n");
+    i = 0;
+    while (i < n) {
+        var cid: int = ls.nodes[nid].children[i];
+        if (ls.nodes[cid].kind == LS_FUNCTION) {
+            value::bytes_push_str(out, "\n");
+            ls_emit_function(ls, cid, prefix + "." + ls.nodes[cid].name, out);
+        };
+        i = i + 1;
+    };
+    i = 0;
+    while (i < n) {
+        var cid: int = ls.nodes[nid].children[i];
+        if (ls.nodes[cid].kind == LS_NAMESPACE) {
+            value::bytes_push_str(out, "\n");
+            ls_emit_namespace(ls, cid, prefix + "." + ls.nodes[cid].name, out);
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+pro[exp] luals_render(ls[bor]: LuaLs): str = {
+    var[mut] out: vec[u8] = {};
+    value::bytes_push_str([mut, bor]out, "---@meta " + ls.root_name + "\n\n");
+    ls_emit_namespace(ls, 0, ls.root_name, [mut, bor]out);
+    return .str_from_bytes(out);
+};

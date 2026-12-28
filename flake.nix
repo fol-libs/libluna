@@ -1,5 +1,5 @@
 {
-  description = "luna FOL development shell";
+  description = "libluna FOL development shell";
 
   nixConfig = {
     extra-substituters = [ "https://cache.bresilla.com/bresilla" ];

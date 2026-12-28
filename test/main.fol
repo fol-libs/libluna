@@ -1,7 +1,7 @@
-// Comprehensive test suite for luna (Lua 5.4 VM, compiler, stdlib, hardening, functional mode, CLI).
+// Comprehensive test suite for libluna (Lua 5.4 VM, compiler, stdlib, hardening, functional mode, CLI).
 
 use std: pkg = {"std"};
-use luna: loc = {"../src"};
+use libluna: loc = {"../src"};
 
 pro[] expect_true(label: str, ok: bol): int = {
     if (ok) {
@@ -13,11 +13,11 @@ pro[] expect_true(label: str, ok: bol): int = {
 };
 
 pro[] run_lua_ok(label: str, src: str): int = {
-    var[mut] v: luna::heap::Vm = luna::stdlib::new_full_vm();
-    var empty_res: vec[luna::value::Value] = {};
+    var[mut] v: libluna::heap::Vm = libluna::stdlib::new_full_vm();
+    var empty_res: vec[libluna::value::Value] = {};
     var[mut] failed: bol = false;
     var[mut] ferr: str = "";
-    var _r: vec[luna::value::Value] = luna::stdlib::run_lua_source([mut, bor]v, src, "=" + label) || on(e) {
+    var _r: vec[libluna::value::Value] = libluna::stdlib::run_lua_source([mut, bor]v, src, "=" + label) || on(e) {
         failed = true;
         ferr = e.msg;
         empty_res
@@ -33,21 +33,21 @@ pro[] run_lua_ok(label: str, src: str): int = {
 pro[] run_func_ok(label: str, src: str): int = {
     var[mut] vfail: bol = false;
     var[mut] verr: str = "";
-    var[mut] v: luna::heap::Vm = luna::functional::new_functional_vm() || on(e) {
+    var[mut] v: libluna::heap::Vm = libluna::functional::new_functional_vm() || on(e) {
         vfail = true;
         verr = e;
-        luna::heap::new_vm()
+        libluna::heap::new_vm()
     };
     if (vfail) {
         std::io::echo_str("FAIL " + label + ": " + verr);
         return 1;
     };
     var g_tid: int = v.globals_table;
-    var env_tid: int = luna::functional::environment_over([mut, bor]v, g_tid);
+    var env_tid: int = libluna::functional::environment_over([mut, bor]v, g_tid);
     var src_b: vec[u8] = .str_bytes(src);
     var[mut] cfail: bol = false;
     var[mut] cerr: str = "";
-    var cid: int = luna::compiler::load_chunk([mut, bor]v, [bor]src_b, "=" + label, "t", luna::value::Value::Table(env_tid)) || on(e) {
+    var cid: int = libluna::compiler::load_chunk([mut, bor]v, [bor]src_b, "=" + label, "t", libluna::value::Value::Table(env_tid)) || on(e) {
         cfail = true;
         cerr = e.msg;
         0
@@ -56,11 +56,11 @@ pro[] run_func_ok(label: str, src: str): int = {
         std::io::echo_str("FAIL " + label + ": " + cerr);
         return 1;
     };
-    var empty_args: vec[luna::value::Value] = {};
-    var empty_res: vec[luna::value::Value] = {};
+    var empty_args: vec[libluna::value::Value] = {};
+    var empty_res: vec[libluna::value::Value] = {};
     var[mut] rfail: bol = false;
     var[mut] rerr: str = "";
-    var _r: vec[luna::value::Value] = luna::vm::run_closure([mut, bor]v, cid, [bor]empty_args, luna::functional::dispatch_functional) || on(e) {
+    var _r: vec[libluna::value::Value] = libluna::vm::run_closure([mut, bor]v, cid, [bor]empty_args, libluna::functional::dispatch_functional) || on(e) {
         rfail = true;
         rerr = e.msg;
         empty_res
@@ -75,20 +75,20 @@ pro[] run_func_ok(label: str, src: str): int = {
 
 pro[] run_func_expect_err(label: str, src: str, needle: str): int = {
     var[mut] vfail: bol = false;
-    var[mut] v: luna::heap::Vm = luna::functional::new_functional_vm() || on(_e) {
+    var[mut] v: libluna::heap::Vm = libluna::functional::new_functional_vm() || on(_e) {
         vfail = true;
-        luna::heap::new_vm()
+        libluna::heap::new_vm()
     };
     if (vfail) {
         std::io::echo_str("FAIL " + label + ": vm init failed");
         return 1;
     };
     var g_tid: int = v.globals_table;
-    var env_tid: int = luna::functional::environment_over([mut, bor]v, g_tid);
+    var env_tid: int = libluna::functional::environment_over([mut, bor]v, g_tid);
     var src_b: vec[u8] = .str_bytes(src);
     var[mut] cfail: bol = false;
     var[mut] emsg: str = "";
-    var cid: int = luna::compiler::load_chunk([mut, bor]v, [bor]src_b, "=" + label, "t", luna::value::Value::Table(env_tid)) || on(e) {
+    var cid: int = libluna::compiler::load_chunk([mut, bor]v, [bor]src_b, "=" + label, "t", libluna::value::Value::Table(env_tid)) || on(e) {
         cfail = true;
         emsg = e.msg;
         0
@@ -101,10 +101,10 @@ pro[] run_func_expect_err(label: str, src: str, needle: str): int = {
         std::io::echo_str("FAIL " + label + ": wrong compile error: " + emsg);
         return 1;
     };
-    var empty_args: vec[luna::value::Value] = {};
-    var empty_res: vec[luna::value::Value] = {};
+    var empty_args: vec[libluna::value::Value] = {};
+    var empty_res: vec[libluna::value::Value] = {};
     var[mut] rfail: bol = false;
-    var _r: vec[luna::value::Value] = luna::vm::run_closure([mut, bor]v, cid, [bor]empty_args, luna::functional::dispatch_functional) || on(e) {
+    var _r: vec[libluna::value::Value] = libluna::vm::run_closure([mut, bor]v, cid, [bor]empty_args, libluna::functional::dispatch_functional) || on(e) {
         rfail = true;
         emsg = e.msg;
         empty_res
@@ -127,35 +127,35 @@ pro[] test_hardening(): int = {
     var[mut] bad: int = 0;
 
     // 1. Fuel exhaustion.
-    var[mut] v1: luna::heap::Vm = luna::stdlib::new_full_vm();
+    var[mut] v1: libluna::heap::Vm = libluna::stdlib::new_full_vm();
     v1.fuel_enabled = true;
     v1.fuel_limit = 500;
     v1.fuel_remaining = 500;
     var[mut] got_fuel: bol = false;
-    var empty_res: vec[luna::value::Value] = {};
-    var _r1: vec[luna::value::Value] = luna::stdlib::run_lua_source([mut, bor]v1, "while true do end", "=fuel") || on(e) {
-        got_fuel = (e.kind == luna::value::ERR_FUEL);
+    var empty_res: vec[libluna::value::Value] = {};
+    var _r1: vec[libluna::value::Value] = libluna::stdlib::run_lua_source([mut, bor]v1, "while true do end", "=fuel") || on(e) {
+        got_fuel = (e.kind == libluna::value::ERR_FUEL);
         empty_res
     };
     bad = bad + expect_true("hardening fuel limit stops infinite loop", got_fuel);
 
     // 2. Memory limit.
-    var[mut] v2: luna::heap::Vm = luna::stdlib::new_full_vm();
-    luna::heap::gc_collect([mut, bor]v2);
+    var[mut] v2: libluna::heap::Vm = libluna::stdlib::new_full_vm();
+    libluna::heap::gc_collect([mut, bor]v2);
     v2.mem_base_bytes = v2.mem_bytes;
     v2.memory_limit = 32768;
     var[mut] got_mem: bol = false;
-    var _r2: vec[luna::value::Value] = luna::stdlib::run_lua_source([mut, bor]v2, "local t = {} for i = 1, 10000 do t[i] = string.rep('x', 100) .. i end", "=mem") || on(e) {
-        got_mem = (e.kind == luna::value::ERR_MEMORY);
+    var _r2: vec[libluna::value::Value] = libluna::stdlib::run_lua_source([mut, bor]v2, "local t = {} for i = 1, 10000 do t[i] = string.rep('x', 100) .. i end", "=mem") || on(e) {
+        got_mem = (e.kind == libluna::value::ERR_MEMORY);
         empty_res
     };
     bad = bad + expect_true("hardening memory limit stops allocation bomb", got_mem);
 
     // 3. Call stack depth cap.
-    var[mut] v3: luna::heap::Vm = luna::stdlib::new_full_vm();
+    var[mut] v3: libluna::heap::Vm = libluna::stdlib::new_full_vm();
     v3.max_call_depth = 64;
     var[mut] got_depth: bol = false;
-    var _r3: vec[luna::value::Value] = luna::stdlib::run_lua_source([mut, bor]v3, "local function f(n) return 1 + f(n + 1) end f(0)", "=depth") || on(e) {
+    var _r3: vec[libluna::value::Value] = libluna::stdlib::run_lua_source([mut, bor]v3, "local function f(n) return 1 + f(n + 1) end f(0)", "=depth") || on(e) {
         got_depth = std::strn::contains(e.msg, "overflow") or std::strn::contains(e.msg, "depth") or .len(e.msg) > 0;
         empty_res
     };
@@ -168,9 +168,9 @@ pro[] test_hardening(): int = {
     nested = nested + "1";
     ni = 0;
     while (ni < 250) { nested = nested + ")"; ni = ni + 1; };
-    var[mut] v4: luna::heap::Vm = luna::stdlib::new_full_vm();
+    var[mut] v4: libluna::heap::Vm = libluna::stdlib::new_full_vm();
     var[mut] got_syn: bol = false;
-    var _r4: vec[luna::value::Value] = luna::stdlib::run_lua_source([mut, bor]v4, nested, "=nest") || on(e) {
+    var _r4: vec[libluna::value::Value] = libluna::stdlib::run_lua_source([mut, bor]v4, nested, "=nest") || on(e) {
         got_syn = std::strn::contains(e.msg, "syntax levels");
         empty_res
     };
@@ -292,17 +292,17 @@ pro[] test_functional_mode(): int = {
         + "assert(not ok_fn and err_fn:find('cannot convert a function'))\n");
 
     // Impure library loaders refuse functional states.
-    var[mut] fv_imp: luna::heap::Vm = luna::functional::new_functional_vm() || on(_e) { luna::heap::new_vm() };
+    var[mut] fv_imp: libluna::heap::Vm = libluna::functional::new_functional_vm() || on(_e) { libluna::heap::new_vm() };
     var[mut] ref_core: bol = false;
-    var _lc: int = luna::stdlib::try_load_core([mut, bor]fv_imp) || on(_e) { ref_core = true; 0 };
+    var _lc: int = libluna::stdlib::try_load_core([mut, bor]fv_imp) || on(_e) { ref_core = true; 0 };
     var[mut] ref_io: bol = false;
-    var _li: int = luna::stdlib::try_load_io([mut, bor]fv_imp) || on(_e) { ref_io = true; 0 };
+    var _li: int = libluna::stdlib::try_load_io([mut, bor]fv_imp) || on(_e) { ref_io = true; 0 };
     var[mut] ref_os: bol = false;
-    var _lo: int = luna::stdlib::try_load_os([mut, bor]fv_imp) || on(_e) { ref_os = true; 0 };
+    var _lo: int = libluna::stdlib::try_load_os([mut, bor]fv_imp) || on(_e) { ref_os = true; 0 };
     var[mut] ref_dbg: bol = false;
-    var _ld: int = luna::stdlib::try_load_debug([mut, bor]fv_imp) || on(_e) { ref_dbg = true; 0 };
+    var _ld: int = libluna::stdlib::try_load_debug([mut, bor]fv_imp) || on(_e) { ref_dbg = true; 0 };
     var[mut] ref_pkg: bol = false;
-    var _lp: int = luna::stdlib::try_load_package([mut, bor]fv_imp) || on(_e) { ref_pkg = true; 0 };
+    var _lp: int = libluna::stdlib::try_load_package([mut, bor]fv_imp) || on(_e) { ref_pkg = true; 0 };
     bad = bad + expect_true("functional refuses impure library loaders", ref_core and ref_io and ref_os and ref_dbg and ref_pkg);
 
     // Canonical pairs/next & lib helpers & encodings & schemas.
@@ -328,17 +328,18 @@ pro[] test_functional_mode(): int = {
 
     // End-to-end evaluation of onix/luna's home.lua + caching + write_files manifest lifecycle!
     var home_path: str = "/home/bresilla/data/code/onix/luna/examples/functional/home/home.lua";
-    var tmp_base: str = "/tmp/luna-fol-test-suite";
+    var tmp_base: str = "/tmp/libluna-fol-test-suite";
     var _rm0: int = .remove_dir_all(tmp_base);
     var cache_dir: str = tmp_base + "/cache";
     var out_dir: str = tmp_base + "/out";
-    var[mut] opts: luna::functional::EvalOptions = luna::functional::default_eval_options();
+    var[mut] opts: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
     opts.has_cache = true;
     opts.cache_dir = cache_dir;
 
-    var empty_ev: luna::functional::Evaluated = {
-        value = luna::functional::new_data_store(),
-        declarations = luna::functional::new_data_store(),
+    var empty_ev: libluna::functional::Evaluated = {
+        value = libluna::functional::new_data_store(),
+        declarations = libluna::functional::new_data_store(),
+        declaration_locations = {},
         files = {},
         input_hash = "",
         output_hash = "",
@@ -346,12 +347,12 @@ pro[] test_functional_mode(): int = {
     };
     var[mut] efail: bol = false;
     var[mut] eerr: str = "";
-    var ev1: luna::functional::Evaluated = luna::functional::evaluate(home_path, [bor]opts) || on(e) {
+    var ev1: libluna::functional::Evaluated = libluna::functional::evaluate(home_path, [bor]opts) || on(e) {
         efail = true; eerr = e; empty_ev
     };
     bad = bad + expect_true("functional evaluate home.lua (cold)", not efail and not ev1.cached and .len(ev1.input_hash) == 64 and .len(ev1.output_hash) == 64);
     if (not efail) {
-        var ev2: luna::functional::Evaluated = luna::functional::evaluate(home_path, [bor]opts) || on(e) {
+        var ev2: libluna::functional::Evaluated = libluna::functional::evaluate(home_path, [bor]opts) || on(e) {
             efail = true; eerr = e; empty_ev
         };
         bad = bad + expect_true("functional evaluate home.lua (cache hit)", not efail and ev2.cached and ev2.input_hash == ev1.input_hash and ev2.output_hash == ev1.output_hash);
@@ -359,23 +360,23 @@ pro[] test_functional_mode(): int = {
         // write_files on home.files, verify idempotence, conflict refusal, and --force.
         var[mut] nfail: bol = false;
         var vr: int = ev1.value.root;
-        var files_nid: int = luna::functional::data_nav_attr([bor]ev1.value, vr, "home.files") || on(_e) { nfail = true; 0 };
+        var files_nid: int = libluna::functional::data_nav_attr([bor]ev1.value, vr, "home.files") || on(_e) { nfail = true; 0 };
         bad = bad + expect_true("functional navigate home.files", not nfail);
         if (not nfail) {
-            var empty_w: luna::functional::Written = { written = {}, unchanged = {}, removed = {}, kept = {} };
+            var empty_w: libluna::functional::Written = { written = {}, unchanged = {}, removed = {}, kept = {} };
             var[mut] wfail: bol = false;
-            var w1: luna::functional::Written = luna::functional::write_files([bor]ev1.value, files_nid, out_dir, false) || on(_e) { wfail = true; empty_w };
+            var w1: libluna::functional::Written = libluna::functional::write_files([bor]ev1.value, files_nid, out_dir, false) || on(_e) { wfail = true; empty_w };
             bad = bad + expect_true("write_files creates 3 files + manifest", not wfail and .len(w1.written) == 3 and .file_exists(out_dir + "/.luna-files.json"));
-            var w2: luna::functional::Written = luna::functional::write_files([bor]ev1.value, files_nid, out_dir, false) || on(_e) { wfail = true; empty_w };
+            var w2: libluna::functional::Written = libluna::functional::write_files([bor]ev1.value, files_nid, out_dir, false) || on(_e) { wfail = true; empty_w };
             bad = bad + expect_true("write_files second run is unchanged", not wfail and .len(w2.written) == 0 and .len(w2.unchanged) == 3);
 
             // Tamper with a file and ensure conflict refusal without force, then overwrite with force.
             var _tw: int = .write_file(out_dir + "/.config/luna/env.sh", "tampered\n");
             var[mut] cfail: bol = false;
-            var _w3: luna::functional::Written = luna::functional::write_files([bor]ev1.value, files_nid, out_dir, false) || on(_e) { cfail = true; empty_w };
+            var _w3: libluna::functional::Written = libluna::functional::write_files([bor]ev1.value, files_nid, out_dir, false) || on(_e) { cfail = true; empty_w };
             bad = bad + expect_true("write_files refuses modified file without force", cfail);
             var[mut] ffail: bol = false;
-            var w4: luna::functional::Written = luna::functional::write_files([bor]ev1.value, files_nid, out_dir, true) || on(_e) { ffail = true; empty_w };
+            var w4: libluna::functional::Written = libluna::functional::write_files([bor]ev1.value, files_nid, out_dir, true) || on(_e) { ffail = true; empty_w };
             bad = bad + expect_true("write_files overwrites modified file with force", not ffail and .len(w4.written) == 1);
         };
     };
@@ -395,29 +396,29 @@ pro[] test_functional_mode(): int = {
         + "host.log('init', host.version(), host.tag)\n"
         + "return { answer = d.n + t.delta, greeting = txt, entries = dir }\n");
 
-    var[mut] api_opts: luna::functional::EvalOptions = luna::functional::default_eval_options();
+    var[mut] api_opts: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
     api_opts.has_api = true;
     api_opts.api_name = "host";
     api_opts.has_schema = true;
     api_opts.schema_path = proj_dir + "/schema.lua";
-    luna::functional::api_record([mut, bor]api_opts.api, "log");
-    var[mut] vds: luna::functional::DataStore = luna::functional::new_data_store();
-    vds.root = luna::functional::data_add_str([mut, bor]vds, "1.0");
-    luna::functional::api_returning([mut, bor]api_opts.api, "version", [mov]vds);
-    var[mut] tds: luna::functional::DataStore = luna::functional::new_data_store();
-    tds.root = luna::functional::data_add_int([mut, bor]tds, 7);
-    luna::functional::api_value([mut, bor]api_opts.api, "tag", [mov]tds);
+    libluna::functional::api_record([mut, bor]api_opts.api, "log");
+    var[mut] vds: libluna::functional::DataStore = libluna::functional::new_data_store();
+    vds.root = libluna::functional::data_add_str([mut, bor]vds, "1.0");
+    libluna::functional::api_returning([mut, bor]api_opts.api, "version", [mov]vds);
+    var[mut] tds: libluna::functional::DataStore = libluna::functional::new_data_store();
+    tds.root = libluna::functional::data_add_int([mut, bor]tds, 7);
+    libluna::functional::api_value([mut, bor]api_opts.api, "tag", [mov]tds);
 
     var[mut] afail: bol = false;
     var[mut] aerr: str = "";
-    var aev: luna::functional::Evaluated = luna::functional::evaluate(proj_dir + "/main.lua", [bor]api_opts) || on(e) {
+    var aev: libluna::functional::Evaluated = libluna::functional::evaluate(proj_dir + "/main.lua", [bor]api_opts) || on(e) {
         afail = true; aerr = e; empty_ev
     };
     var[mut] api_ok: bol = not afail;
     if (api_ok) {
         var ar: int = aev.value.root;
-        var ans_id: int = luna::functional::data_get_field([bor]aev.value, ar, "answer");
-        var grt_id: int = luna::functional::data_get_field([bor]aev.value, ar, "greeting");
+        var ans_id: int = libluna::functional::data_get_field([bor]aev.value, ar, "answer");
+        var grt_id: int = libluna::functional::data_get_field([bor]aev.value, ar, "greeting");
         var dr: int = aev.declarations.root;
         var decl_cnt: int = .len(aev.declarations.nodes[dr].items);
         api_ok = (ans_id >= 0 and aev.value.nodes[ans_id].int_val == 42 and grt_id >= 0 and decl_cnt == 1);
@@ -428,8 +429,8 @@ pro[] test_functional_mode(): int = {
     var _wfe: int = .write_file(proj_dir + "/escape.lua", "return import('../out/.luna-files.json')\n");
     var[mut] esc_err: str = "";
     var[mut] esc_failed: bol = false;
-    var def_opts: luna::functional::EvalOptions = luna::functional::default_eval_options();
-    var _eev: luna::functional::Evaluated = luna::functional::evaluate(proj_dir + "/escape.lua", [bor]def_opts) || on(e) {
+    var def_opts: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    var _eev: libluna::functional::Evaluated = libluna::functional::evaluate(proj_dir + "/escape.lua", [bor]def_opts) || on(e) {
         esc_failed = true; esc_err = e; empty_ev
     };
     bad = bad + expect_true("functional import rejects '..' path escape", esc_failed and std::strn::contains(esc_err, "root"));
@@ -438,7 +439,7 @@ pro[] test_functional_mode(): int = {
     var _wfb: int = .write_file(proj_dir + "/cyc_b.lua", "return import('cyc_a.lua')\n");
     var[mut] cyc_err: str = "";
     var[mut] cyc_failed: bol = false;
-    var _cev: luna::functional::Evaluated = luna::functional::evaluate(proj_dir + "/cyc_a.lua", [bor]def_opts) || on(e) {
+    var _cev: libluna::functional::Evaluated = libluna::functional::evaluate(proj_dir + "/cyc_a.lua", [bor]def_opts) || on(e) {
         cyc_failed = true; cyc_err = e; empty_ev
     };
     bad = bad + expect_true("functional import detects cycle with trace", cyc_failed and std::strn::contains(cyc_err, "cycle"));
@@ -628,16 +629,16 @@ pro[] test_adversarial_hardening(): int = {
         + "for i = 1, 200 do assert(wk[{}] == nil) end\n");
 
     // 4. Uncatchable string doubling memory bomb under pcall.
-    var[mut] vm_bomb: luna::heap::Vm = luna::stdlib::new_full_vm();
-    luna::heap::gc_collect([mut, bor]vm_bomb);
+    var[mut] vm_bomb: libluna::heap::Vm = libluna::stdlib::new_full_vm();
+    libluna::heap::gc_collect([mut, bor]vm_bomb);
     vm_bomb.mem_base_bytes = vm_bomb.mem_bytes;
     vm_bomb.memory_limit = 65536;
     var[mut] caught_oom: bol = false;
-    var empty_r: vec[luna::value::Value] = {};
-    var _rb: vec[luna::value::Value] = luna::stdlib::run_lua_source([mut, bor]vm_bomb,
+    var empty_r: vec[libluna::value::Value] = {};
+    var _rb: vec[libluna::value::Value] = libluna::stdlib::run_lua_source([mut, bor]vm_bomb,
         "local ok = pcall(function() local s = 'x' for i = 1, 30 do s = s .. s end return #s end) return ok",
     "=strbomb") || on(e) {
-        caught_oom = (e.kind == luna::value::ERR_MEMORY);
+        caught_oom = (e.kind == libluna::value::ERR_MEMORY);
         empty_r
     };
     bad = bad + expect_true("hardening s..s memory bomb uncatchable by pcall", caught_oom);
@@ -647,9 +648,9 @@ pro[] test_adversarial_hardening(): int = {
         "assert(not pcall(rawset, _G, 'hack', 1))\n"
         + "assert(not pcall(rawset, lib, 'hack', 1))\n"
         + "assert(not pcall(rawset, getmetatable(''), '__index', {}))\n"
-        + "local ok_jd, err_jd = pcall(lib.from_json, string.rep('[', 200) .. string.rep(']', 200))\n"
+        + "local ok_jd, err_jd = pcall(lib.from_json, string.rep('[', 600) .. string.rep(']', 600))\n"
         + "assert(not ok_jd and err_jd:find('too deeply'))\n"
-        + "local ok_td = pcall(lib.from_toml, string.rep('a = [', 200) .. string.rep(']', 200))\n"
+        + "local ok_td = pcall(lib.from_toml, 'a = ' .. string.rep('[', 600) .. string.rep(']', 600))\n"
         + "assert(not ok_td)\n");
 
     // 6. Round-2 hardening: concat cap, UTF-8 INT_MIN, stdlib fuel/memory bombs, bytecode i64 overflow.
@@ -674,17 +675,17 @@ pro[] test_adversarial_hardening(): int = {
     var[mut] all_stopped: bol = true;
     var[mut] li: int = 0;
     while (li < .len(limit_cases)) {
-        var[mut] lvm: luna::heap::Vm = luna::stdlib::new_full_vm();
-        luna::heap::gc_collect([mut, bor]lvm);
+        var[mut] lvm: libluna::heap::Vm = libluna::stdlib::new_full_vm();
+        libluna::heap::gc_collect([mut, bor]lvm);
         lvm.mem_base_bytes = lvm.mem_bytes;
         lvm.memory_limit = 65536;
         lvm.fuel_enabled = true;
         lvm.fuel_remaining = 5000;
         lvm.fuel_limit = 5000;
         var[mut] hit: bol = false;
-        var er: vec[luna::value::Value] = {};
-        var _lr: vec[luna::value::Value] = luna::stdlib::run_lua_source([mut, bor]lvm, limit_cases[li], "=lim") || on(e) {
-            hit = (e.kind == luna::value::ERR_MEMORY or e.kind == luna::value::ERR_FUEL);
+        var er: vec[libluna::value::Value] = {};
+        var _lr: vec[libluna::value::Value] = libluna::stdlib::run_lua_source([mut, bor]lvm, limit_cases[li], "=lim") || on(e) {
+            hit = (e.kind == libluna::value::ERR_MEMORY or e.kind == libluna::value::ERR_FUEL);
             er
         };
         if (not hit) { all_stopped = false; };
@@ -780,9 +781,11 @@ pro[] test_adversarial_hardening(): int = {
 pro[] main(): int = {
     var[mut] bad: int = 0;
 
-    bad = bad + expect_true("help text names luna", std::strn::contains(luna::app::help_text(), "luna"));
-    bad = bad + expect_true("version text includes 0.7.1", std::strn::contains(luna::app::version_text(), "0.7.1"));
-    bad = bad + expect_true("definitions embedded", std::strn::contains(luna::functional::functional_definitions_lua(), "luna-functional"));
+    bad = bad + expect_true("help text names libluna", std::strn::contains(libluna::app::help_text(), "libluna"));
+    bad = bad + expect_true("version text includes 0.8.0", std::strn::contains(libluna::app::version_text(), "0.8.0"));
+    bad = bad + expect_true("definitions embedded", std::strn::contains(libluna::functional::functional_definitions_lua(), "luna-functional"));
+
+    bad = bad + run_lua_ok("Lua sees version 0.8.0", "for _, v in pairs(_G) do if v == '0.8.0' then return end end error('no version')");
 
     var scripts_dir: str = "/home/bresilla/data/code/onix/luna/tests/scripts";
     var scripts: vec[str] = {
@@ -809,6 +812,9 @@ pro[] main(): int = {
     bad = bad + test_functional_mode();
     bad = bad + test_parity_audit();
     bad = bad + test_adversarial_hardening();
+    bad = bad + test_embedding();
+    bad = bad + test_restricted_package();
+    bad = bad + test_functional_apis();
 
     std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;

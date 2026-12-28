@@ -369,8 +369,18 @@ pro[exp] gc_collect(vm[mut, bor]: Vm): non = {
     if (r_cth >= 0) { gc_push_value(vm, [mut, bor]work, value::Value::Thread(r_cth)); };
     if (r_din >= 0) { gc_push_value(vm, [mut, bor]work, value::Value::UserData(r_din)); };
     if (r_dout >= 0) { gc_push_value(vm, [mut, bor]work, value::Value::UserData(r_dout)); };
+    var r_elist: int = vm.empty_list_mt;
+    var r_emap: int = vm.empty_map_mt;
+    if (r_elist >= 0) { gc_push_value(vm, [mut, bor]work, value::Value::Table(r_elist)); };
+    if (r_emap >= 0) { gc_push_value(vm, [mut, bor]work, value::Value::Table(r_emap)); };
     var hook_v: value::Value = vm.hook_func;
     gc_push_value(vm, [mut, bor]work, hook_v);
+    i = 0;
+    while (i < .len(vm.event_callbacks)) {
+        var ev: value::Value = vm.event_callbacks[i].func;
+        gc_push_value(vm, [mut, bor]work, ev);
+        i = i + 1;
+    };
     i = 0;
     while (i < .len(vm.gc_roots)) {
         var rv: value::Value = vm.gc_roots[i];

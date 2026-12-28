@@ -1,7 +1,7 @@
 *.exe
 *.test
 *.out
-/luna
+/libluna
 /coverage.out
 /.fol
 /bin

@@ -1,29 +1,29 @@
-// Full luna CLI (eval, build, definitions, run, REPL) and flag parser.
+// Full libluna CLI (eval, build, definitions, run, REPL) and flag parser.
 
 use std: pkg = {"std"};
 
-con[exp] VERSION: str = "0.7.1";
+con[exp] VERSION: str = "0.8.0";
 
 fun[exp] version_text(): str = {
-    return "luna " + VERSION;
+    return "libluna " + VERSION;
 };
 
 fun[exp] help_text(): str = {
-    return "usage: luna eval FILE [options]\n"
-    + "       luna build FILE --out DIR [--attr PATH] [--force] [options]\n"
-    + "       luna definitions\n"
-    + "       luna run [FILE] [-e CODE] [-i|--repl]\n\n"
+    return "usage: libluna eval FILE [options]\n"
+    + "       libluna build FILE --out DIR [--attr PATH] [--force] [options]\n"
+    + "       libluna definitions [--api NAME [--record PATH]... [--returning PATH=JSON]... [--value PATH=JSON]...]\n"
+    + "       libluna run [FILE] [-e CODE] [-i|--repl]\n\n"
     + "`eval` evaluates FILE in a pure functional state and prints the result as canonical JSON.\n"
     + "`build` writes the files the result describes into DIR: a map from relative paths to their\n"
     + "contents, or to { text = ..., executable = true }. A manifest in DIR records them, so later\n"
-    + "builds replace and remove only files luna wrote.\n"
+    + "builds replace and remove only files libluna wrote.\n"
     + "`definitions` prints lua-language-server definitions for lib, inputs, import, read_file and\n"
     + "read_dir.\n"
     + "`run` executes a full Lua 5.4 script, `-e` snippet, or interactive REPL.\n\n"
     + "build options:\n"
     + "  --out DIR              the directory to write into\n"
     + "  --attr PATH            build the files at PATH in the result, such as home.files\n"
-    + "  --force                replace files luna did not write\n\n"
+    + "  --force                replace files libluna did not write\n\n"
     + "options:\n"
     + "  --json                 print JSON (the default)\n"
     + "  --pretty               indent the JSON\n"
@@ -134,63 +134,63 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
         } else if (arg == "--force" and is_build) {
             force = true;
         } else if (arg == "--format") {
-            if (idx >= argc) { std::io::write_err("luna: --format expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --format expects a value\n"); return 2; };
             var fv: str = args[idx]; idx = idx + 1;
             if (fv != "json" and fv != "toml" and fv != "yaml" and fv != "ini") {
-                std::io::write_err("luna: --format expects json, toml, yaml or ini, got '" + fv + "'\n");
+                std::io::write_err("libluna: --format expects json, toml, yaml or ini, got '" + fv + "'\n");
                 return 2;
             };
             format = fv;
         } else if (arg == "--out" and is_build) {
-            if (idx >= argc) { std::io::write_err("luna: --out expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --out expects a value\n"); return 2; };
             has_out = true; out_dir = args[idx]; idx = idx + 1;
         } else if (arg == "--attr" and is_build) {
-            if (idx >= argc) { std::io::write_err("luna: --attr expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --attr expects a value\n"); return 2; };
             has_attr = true; attr_path = args[idx]; idx = idx + 1;
         } else if (arg == "--input") {
-            if (idx >= argc) { std::io::write_err("luna: --input expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --input expects a value\n"); return 2; };
             var av: str = args[idx]; idx = idx + 1;
             var[mut] sf: bol = false; var[mut] se: str = "";
             var empty_sp: SplitPair = { left = "", right = "" };
             var sp: SplitPair = split_eq(av, "--input") || on(e) { sf = true; se = e; empty_sp };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             var jds: functional::DataStore = parse_json_flag(sp.right, "--input") || on(e) {
                 sf = true; se = e; functional::new_data_store()
             };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             var ci: CliInput = { key = sp.left, val = [mov]jds };
             cli_inputs.push([mov]ci);
         } else if (arg == "--input-string") {
-            if (idx >= argc) { std::io::write_err("luna: --input-string expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --input-string expects a value\n"); return 2; };
             var av: str = args[idx]; idx = idx + 1;
             var[mut] sf: bol = false; var[mut] se: str = "";
             var empty_sp: SplitPair = { left = "", right = "" };
             var sp: SplitPair = split_eq(av, "--input-string") || on(e) { sf = true; se = e; empty_sp };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             var[mut] sds: functional::DataStore = functional::new_data_store();
             sds.root = functional::data_add_str([mut, bor]sds, sp.right);
             var ci: CliInput = { key = sp.left, val = [mov]sds };
             cli_inputs.push([mov]ci);
         } else if (arg == "--inputs") {
-            if (idx >= argc) { std::io::write_err("luna: --inputs expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --inputs expects a value\n"); return 2; };
             var ipath: str = args[idx]; idx = idx + 1;
             var ih: int = std::fs::open_read(ipath);
             if (ih < 0) {
-                std::io::write_err("luna: " + ipath + ": " + std::os::error() + "\n");
+                std::io::write_err("libluna: " + ipath + ": " + std::os::error() + "\n");
                 return 2;
             };
             std::fs::close(ih);
             if (.is_dir(ipath)) {
-                std::io::write_err("luna: " + ipath + ": Is a directory\n");
+                std::io::write_err("libluna: " + ipath + ": Is a directory\n");
                 return 2;
             };
             var raw_b: vec[u8] = .read_bytes(ipath);
             if (std::os::failed()) {
-                std::io::write_err("luna: " + ipath + ": " + std::os::error() + "\n");
+                std::io::write_err("libluna: " + ipath + ": " + std::os::error() + "\n");
                 return 2;
             };
             if (.utf8_prefix_len(raw_b) != .len(raw_b)) {
-                std::io::write_err("luna: " + ipath + ": file is not valid UTF-8\n");
+                std::io::write_err("libluna: " + ipath + ": file is not valid UTF-8\n");
                 return 2;
             };
             var text: str = .str_from_bytes(raw_b);
@@ -198,10 +198,10 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
             var jds: functional::DataStore = parse_json_flag(text, "--inputs") || on(e) {
                 sf = true; se = e; functional::new_data_store()
             };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             var jroot: int = jds.root;
             if (jroot < 0 or jds.nodes[jroot].kind != functional::DATA_MAP) {
-                std::io::write_err("luna: " + ipath + ": --inputs expects a JSON object\n");
+                std::io::write_err("libluna: " + ipath + ": --inputs expects a JSON object\n");
                 return 2;
             };
             var pn: int = .len(jds.nodes[jroot].pairs);
@@ -219,78 +219,78 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
                 pi = pi + 1;
             };
         } else if (arg == "--api") {
-            if (idx >= argc) { std::io::write_err("luna: --api expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --api expects a value\n"); return 2; };
             opts.has_api = true; opts.api_name = args[idx]; idx = idx + 1;
         } else if (arg == "--record") {
-            if (idx >= argc) { std::io::write_err("luna: --record expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --record expects a value\n"); return 2; };
             functional::api_record([mut, bor]opts.api, args[idx]); idx = idx + 1;
         } else if (arg == "--returning") {
-            if (idx >= argc) { std::io::write_err("luna: --returning expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --returning expects a value\n"); return 2; };
             var av: str = args[idx]; idx = idx + 1;
             var[mut] sf: bol = false; var[mut] se: str = "";
             var empty_sp: SplitPair = { left = "", right = "" };
             var sp: SplitPair = split_eq(av, "--returning") || on(e) { sf = true; se = e; empty_sp };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             var jds: functional::DataStore = parse_json_flag(sp.right, "--returning") || on(e) {
                 sf = true; se = e; functional::new_data_store()
             };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             functional::api_returning([mut, bor]opts.api, sp.left, [mov]jds);
         } else if (arg == "--value") {
-            if (idx >= argc) { std::io::write_err("luna: --value expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --value expects a value\n"); return 2; };
             var av: str = args[idx]; idx = idx + 1;
             var[mut] sf: bol = false; var[mut] se: str = "";
             var empty_sp: SplitPair = { left = "", right = "" };
             var sp: SplitPair = split_eq(av, "--value") || on(e) { sf = true; se = e; empty_sp };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             var jds: functional::DataStore = parse_json_flag(sp.right, "--value") || on(e) {
                 sf = true; se = e; functional::new_data_store()
             };
-            if (sf) { std::io::write_err("luna: " + se + "\n"); return 2; };
+            if (sf) { std::io::write_err("libluna: " + se + "\n"); return 2; };
             functional::api_value([mut, bor]opts.api, sp.left, [mov]jds);
         } else if (arg == "--schema") {
-            if (idx >= argc) { std::io::write_err("luna: --schema expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --schema expects a value\n"); return 2; };
             opts.has_schema = true; opts.schema_path = args[idx]; idx = idx + 1;
         } else if (arg == "--cache") {
-            if (idx >= argc) { std::io::write_err("luna: --cache expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --cache expects a value\n"); return 2; };
             opts.has_cache = true; opts.cache_dir = args[idx]; idx = idx + 1;
         } else if (arg == "--root") {
-            if (idx >= argc) { std::io::write_err("luna: --root expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --root expects a value\n"); return 2; };
             opts.has_root = true; opts.root_dir = args[idx]; idx = idx + 1;
         } else if (arg == "--fuel") {
-            if (idx >= argc) { std::io::write_err("luna: --fuel expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --fuel expects a value\n"); return 2; };
             var[mut] pf: bol = false; var[mut] pe: str = "";
             var fval: int = parse_nonneg_int(args[idx], "--fuel expects a number") || on(e) {
                 pf = true; pe = e; 0
             };
-            if (pf) { std::io::write_err("luna: " + pe + "\n"); return 2; };
+            if (pf) { std::io::write_err("libluna: " + pe + "\n"); return 2; };
             opts.fuel = fval; idx = idx + 1;
         } else if (arg == "--memory") {
-            if (idx >= argc) { std::io::write_err("luna: --memory expects a value\n"); return 2; };
+            if (idx >= argc) { std::io::write_err("libluna: --memory expects a value\n"); return 2; };
             var[mut] pf: bol = false; var[mut] pe: str = "";
             var mval: int = parse_nonneg_int(args[idx], "--memory expects a number of bytes") || on(e) {
                 pf = true; pe = e; 0
             };
-            if (pf) { std::io::write_err("luna: " + pe + "\n"); return 2; };
+            if (pf) { std::io::write_err("libluna: " + pe + "\n"); return 2; };
             opts.has_memory = true; opts.memory_limit = mval; idx = idx + 1;
         } else if (std::strn::starts_with(arg, "--")) {
-            std::io::write_err("luna: unknown option '" + arg + "'\n\n" + help_text() + "\n");
+            std::io::write_err("libluna: unknown option '" + arg + "'\n\n" + help_text() + "\n");
             return 2;
         } else if (not has_file) {
             has_file = true;
             file_path = arg;
         } else {
-            std::io::write_err("luna: unexpected argument '" + arg + "'\n");
+            std::io::write_err("libluna: unexpected argument '" + arg + "'\n");
             return 2;
         };
     };
 
     if (not has_file) {
-        std::io::write_err("luna: expected a FILE\n\n" + help_text() + "\n");
+        std::io::write_err("libluna: expected a FILE\n\n" + help_text() + "\n");
         return 2;
     };
     if (is_build and not has_out) {
-        std::io::write_err("luna: build expects --out DIR\n");
+        std::io::write_err("libluna: build expects --out DIR\n");
         return 2;
     };
 
@@ -312,7 +312,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
             ifail = true; ierr = functional::format_data_err([bor]e); -1
         };
         if (ifail) {
-            std::io::write_err("luna: inputs: " + ierr + "\n");
+            std::io::write_err("libluna: inputs: " + ierr + "\n");
             return 2;
         };
         inp_ds.root = iroot;
@@ -324,6 +324,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
     var empty_ev: functional::Evaluated = {
         value = functional::new_data_store(),
         declarations = functional::new_data_store(),
+        declaration_locations = {},
         files = {},
         input_hash = "",
         output_hash = "",
@@ -335,7 +336,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
         empty_ev
     };
     if (ev_fail) {
-        std::io::write_err("luna: " + ev_err + "\n");
+        std::io::write_err("libluna: " + ev_err + "\n");
         return 1;
     };
 
@@ -347,7 +348,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
                 afail = true; aerr = e; -1
             };
             if (afail) {
-                std::io::write_err("luna: --attr: " + aerr + "\n");
+                std::io::write_err("libluna: --attr: " + aerr + "\n");
                 return 1;
             };
         };
@@ -360,7 +361,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
             empty_w
         };
         if (wfail) {
-            std::io::write_err("luna: " + werr + "\n");
+            std::io::write_err("libluna: " + werr + "\n");
             return 1;
         };
         var[mut] wi: int = 0;
@@ -384,7 +385,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
     if (raw) {
         var vr: int = ev.value.root;
         if (vr < 0 or ev.value.nodes[vr].kind != functional::DATA_STR) {
-            std::io::write_err("luna: --raw needs the configuration to return a string\n");
+            std::io::write_err("libluna: --raw needs the configuration to return a string\n");
             return 1;
         };
         var raw_out: vec[u8] = ev.value.nodes[vr].bytes;
@@ -394,7 +395,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
             var chunk: vec[u8] = value::bytes_slice([bor]raw_out, wpos, wlen);
             var nwr: int = std::unix::write(1, [mov]chunk);
             if (nwr <= 0) {
-                std::io::write_err("luna: write failed\n");
+                std::io::write_err("libluna: write failed\n");
                 return 1;
             };
             wpos = wpos + nwr;
@@ -450,7 +451,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
         out_ds.root = functional::data_clone_into([mut, bor]out_ds, [bor]ev.value, vr);
     };
     if (mfail) {
-        std::io::write_err("luna: " + merr + "\n");
+        std::io::write_err("libluna: " + merr + "\n");
         return 1;
     };
 
@@ -476,7 +477,7 @@ pro run_eval_or_build(args[bor]: vec[str], is_build: bol): int = {
         text = jstr + "\n";
     };
     if (ffail) {
-        std::io::write_err("luna: " + ferr2 + "\n");
+        std::io::write_err("libluna: " + ferr2 + "\n");
         return 1;
     };
     std::io::write(text);
@@ -581,7 +582,7 @@ pro run_lua_cmd(args[bor]: vec[str]): int = {
             i = i + 1;
         } else if (a == "-e") {
             if (i + 1 >= argc) {
-                std::io::write_err("luna: -e expects a Lua chunk\n");
+                std::io::write_err("libluna: -e expects a Lua chunk\n");
                 return 2;
             };
             eval_snippets.push(args[i + 1]);
@@ -639,7 +640,7 @@ pro run_lua_cmd(args[bor]: vec[str]): int = {
         };
         if (is_exit) { return exit_rc; };
         if (failed) {
-            std::io::write_err("luna: " + ferr + "\n");
+            std::io::write_err("libluna: " + ferr + "\n");
             return 1;
         };
         ei = ei + 1;
@@ -648,17 +649,17 @@ pro run_lua_cmd(args[bor]: vec[str]): int = {
     if (has_file) {
         var fh: int = std::fs::open_read(file_path);
         if (fh < 0) {
-            std::io::write_err("luna: " + file_path + ": " + std::os::error() + "\n");
+            std::io::write_err("libluna: " + file_path + ": " + std::os::error() + "\n");
             return 1;
         };
         std::fs::close(fh);
         if (.is_dir(file_path)) {
-            std::io::write_err("luna: " + file_path + ": Is a directory\n");
+            std::io::write_err("libluna: " + file_path + ": Is a directory\n");
             return 1;
         };
         var raw_b: vec[u8] = .read_bytes(file_path);
         if (std::os::failed()) {
-            std::io::write_err("luna: " + file_path + ": " + std::os::error() + "\n");
+            std::io::write_err("libluna: " + file_path + ": " + std::os::error() + "\n");
             return 1;
         };
         var[mut] load_ok: bol = true;
@@ -669,7 +670,7 @@ pro run_lua_cmd(args[bor]: vec[str]): int = {
             0
         };
         if (not load_ok) {
-            std::io::write_err("luna: " + lerr + "\n");
+            std::io::write_err("libluna: " + lerr + "\n");
             return 1;
         };
         var[mut] cargs: vec[value::Value] = {};
@@ -695,7 +696,7 @@ pro run_lua_cmd(args[bor]: vec[str]): int = {
         };
         if (is_exit) { return exit_rc; };
         if (failed) {
-            std::io::write_err("luna: " + ferr + "\n");
+            std::io::write_err("libluna: " + ferr + "\n");
             return 1;
         };
     };
@@ -703,6 +704,59 @@ pro run_lua_cmd(args[bor]: vec[str]): int = {
     if (want_repl or (not has_file and .len(eval_snippets) == 0)) {
         return run_repl([mut, bor]v);
     };
+    return 0;
+};
+
+// Add the API entry described by one `definitions` option.
+pro add_api_flag(api[mut, bor]: functional::Api, flag: str, text: str): int / str = {
+    if (flag == "--record") {
+        functional::api_record(api, text);
+        return 0;
+    };
+    var pair: SplitPair = split_eq(text, flag) || report;
+    var ds: functional::DataStore = parse_json_flag(pair.right, flag) || report;
+    if (flag == "--returning") {
+        functional::api_returning(api, pair.left, ds);
+    } else {
+        functional::api_value(api, pair.left, ds);
+    };
+    return 0;
+};
+
+// Print the built-in definitions, then those of the API the options describe.
+pro run_definitions(args[bor]: vec[str]): int = {
+    var[mut] api: functional::Api = functional::api_new();
+    var[mut] api_name: opt[str] = nil;
+    var[mut] problem: str = "";
+    var argc: int = .len(args);
+    var[mut] idx: int = 1;
+    while (idx < argc and .len(problem) == 0) {
+        var flag: str = args[idx];
+        if (flag == "--help" or flag == "-h") {
+            std::io::write(help_text() + "\n");
+            return 0;
+        };
+        var known: bol = flag == "--api" or flag == "--record" or flag == "--returning" or flag == "--value";
+        if (not known) {
+            problem = "unknown option '" + flag + "'";
+        } else if (idx + 1 >= argc) {
+            problem = flag + " expects a value";
+        } else if (flag == "--api") {
+            api_name = args[idx + 1];
+        } else {
+            var _added: int = add_api_flag([mut, bor]api, flag, args[idx + 1]) || on(e) {
+                problem = e;
+                0
+            };
+        };
+        idx = idx + 2;
+    };
+    if (.len(problem) > 0) {
+        std::io::write_err("libluna: " + problem + "\n\n" + help_text() + "\n");
+        return 2;
+    };
+    std::io::write(functional::functional_definitions_lua());
+    when(api_name) { on(name) { std::io::write("\n" + functional::api_definitions([bor]api, name)); } * {} };
     return 0;
 };
 
@@ -721,8 +775,7 @@ pro[exp] run_cli(args[bor]: vec[str]): int = {
         return 0;
     };
     if (cmd == "definitions") {
-        std::io::write(functional::functional_definitions_lua());
-        return 0;
+        return run_definitions(args);
     };
     if (cmd == "eval") {
         return run_eval_or_build(args, false);
@@ -733,6 +786,6 @@ pro[exp] run_cli(args[bor]: vec[str]): int = {
     if (cmd == "run") {
         return run_lua_cmd(args);
     };
-    std::io::write_err("luna: unknown command '" + cmd + "'\n\n" + help_text() + "\n");
+    std::io::write_err("libluna: unknown command '" + cmd + "'\n\n" + help_text() + "\n");
     return 2;
 };

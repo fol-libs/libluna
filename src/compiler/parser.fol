@@ -190,7 +190,7 @@ fun cur_line(toks[bor]: vec[Token], p[bor]: Parser): int = {
 
 fun syntax_here(toks[bor]: vec[Token], p[bor]: Parser, msg: str): value::LuaErr = {
     var k: int = toks[p.pos].kind;
-    return value::make_err_syntax(p.ast.chunk, toks[p.pos].line, msg, k == TOK_EOF);
+    return value::make_err_syntax_at(p.ast.chunk, toks[p.pos].line, toks[p.pos].column, msg, k == TOK_EOF);
 };
 
 pro expect_tok(toks[bor]: vec[Token], p[mut, bor]: Parser, want: int, msg: str): int / value::LuaErr = {
@@ -255,7 +255,7 @@ fun is_unop(k: int): bol = {
 pro enter_depth(toks[bor]: vec[Token], p[mut, bor]: Parser): int / value::LuaErr = {
     p.depth = p.depth + 1;
     if (p.depth > MAX_PARSE_DEPTH) {
-        report value::make_err_syntax(p.ast.chunk, toks[p.pos].line, "chunk has too many syntax levels", false);
+        report value::make_err_syntax_at(p.ast.chunk, toks[p.pos].line, toks[p.pos].column, "chunk has too many syntax levels", false);
     };
     return 0;
 };
@@ -523,10 +523,12 @@ pro parse_local_attr(toks[bor]: vec[Token], p[mut, bor]: Parser): int / value::L
     if (toks[p.pos].kind != TOK_LT) { return ATTR_NONE; };
     p.pos = p.pos + 1;
     var attr_name: str = expect_name(toks, p, "expected attribute name") || report;
+    var close_line: int = toks[p.pos].line;
+    var close_column: int = toks[p.pos].column + 1;
     var _gt: int = expect_tok(toks, p, TOK_GT, "expected '>' after attribute") || report;
     if (attr_name == "const") { return ATTR_CONST; };
     if (attr_name == "close") { return ATTR_CLOSE; };
-    report value::make_err_syntax(p.ast.chunk, toks[p.pos].line, "unknown attribute '" + attr_name + "'", false);
+    report value::make_err_syntax_at(p.ast.chunk, close_line, close_column, "unknown attribute '" + attr_name + "'", false);
 };
 
 pro parse_stmt(toks[bor]: vec[Token], p[mut, bor]: Parser): int / value::LuaErr = {

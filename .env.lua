@@ -1,4 +1,4 @@
--- luna's directory environment.
+-- libluna's directory environment.
 
 oslo.direnv.nix_develop()
 

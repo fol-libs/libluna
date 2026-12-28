@@ -1,0 +1,76 @@
+// Bounded file reads and path confinement shared by `require` and functional evaluation.
+
+use std: pkg = {"std"};
+
+con READ_CHUNK: int = 65536;
+
+// `over` is set when the file holds more than the limit; `error` when it cannot be read.
+typ[exp] FileRead: rec = {
+    bytes: vec[u8],
+    over: bol,
+    error: str,
+};
+
+fun failed_read(over: bol, error: str): FileRead = {
+    return { bytes = {}, over = over, error = error };
+};
+
+// Read a whole file of at most `limit` bytes; a negative limit is no limit.
+pro[exp] read_limited(path: str, limit: int): FileRead = {
+    if (.is_dir(path)) { return failed_read(false, "Is a directory"); };
+    var fh: int = std::fs::open_read(path);
+    if (fh < 0) { return failed_read(false, std::os::error()); };
+    var info: vec[int] = std::fs::fstat(fh);
+    if (.len(info) == 0) {
+        var why: str = std::os::error();
+        std::fs::close(fh);
+        return failed_read(false, why);
+    };
+    var st: std::fs::Stat = std::fs::stat_from_vec(info);
+    if (limit < 0 or (std::fs::is_reg(st.mode) and st.size > 0 and st.size <= limit)) {
+        std::fs::close(fh);
+        var whole: vec[u8] = .read_bytes(path);
+        if (.os_error_kind() != 0) { return failed_read(false, std::os::error()); };
+        if (limit >= 0 and .len(whole) > limit) { return failed_read(true, ""); };
+        return { bytes = [mov]whole, over = false, error = "" };
+    };
+    if (std::fs::is_reg(st.mode) and st.size > limit) {
+        std::fs::close(fh);
+        return failed_read(true, "");
+    };
+
+    // Size unknown up front: stop as soon as the limit is passed.
+    var[mut] out: vec[u8] = {};
+    while (.len(out) <= limit) {
+        var piece: vec[u8] = std::fs::read_chunk(fh, .min(READ_CHUNK, limit + 1 - .len(out)));
+        var n: int = .len(piece);
+        if (n == 0) { break; };
+        var[mut] i: int = 0;
+        while (i < n) { out.push(piece[i]); i = i + 1; };
+    };
+    std::fs::close(fh);
+    if (.len(out) > limit) { return failed_read(true, ""); };
+    return { bytes = [mov]out, over = false, error = "" };
+};
+
+// True when `target` is `root` itself or lies below it; both must be resolved paths.
+fun[exp] is_inside(root: str, target: str): bol = {
+    if (target == root) { return true; };
+    if (std::strn::ends_with(root, "/")) { return std::strn::starts_with(target, root); };
+    return std::strn::starts_with(target, root + "/");
+};
+
+// Resolve a plain relative path below `root`; "" when it is missing or leads outside.
+pro[exp] resolve_inside(root: str, relative: str): str = {
+    if (.len(relative) == 0 or std::strn::starts_with(relative, "/")) { return ""; };
+    var parts: vec[str] = std::strn::split(relative, "/");
+    if (parts[0] == ".") { return ""; };
+    var[mut] i: int = 0;
+    while (i < .len(parts)) {
+        if (parts[i] == "..") { return ""; };
+        i = i + 1;
+    };
+    var resolved: str = std::fs::resolve(root + "/" + relative);
+    if (.len(resolved) == 0 or not is_inside(root, resolved)) { return ""; };
+    return resolved;
+};

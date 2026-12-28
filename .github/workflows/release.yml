@@ -40,7 +40,7 @@ jobs:
           tag='${{ inputs.tag || github.ref_name }}'
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-          echo "name=luna-${tag#v}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+          echo "name=libluna-${tag#v}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
 
       - name: Build
         run: |
@@ -54,7 +54,7 @@ jobs:
           set -euo pipefail
           stage="out/${{ steps.meta.outputs.name }}"
           mkdir -p "$stage"
-          cp .fol/install/bin/luna "$stage/"
+          cp .fol/install/bin/libluna "$stage/"
           cp README.md LICENSE CHANGELOG.md "$stage/" 2>/dev/null || true
           tar -czf "${stage}.tar.gz" -C out "${{ steps.meta.outputs.name }}"
           ( cd out && sha256sum "${{ steps.meta.outputs.name }}.tar.gz" \

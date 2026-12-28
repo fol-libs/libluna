@@ -36,6 +36,7 @@ typ[exp] LuaErr: rec = {
     msg: str,
     chunk: str,
     line: int,
+    column: int,
     exit_code: int,
     trace: vec[str],
 };
@@ -47,6 +48,7 @@ fun[exp] make_err_msg(msg: str): LuaErr = {
         msg = msg,
         chunk = "",
         line = 0,
+        column = 0,
         exit_code = 1,
         trace = {},
     };
@@ -59,12 +61,18 @@ fun[exp] make_err_val(val: Value, msg: str): LuaErr = {
         msg = msg,
         chunk = "",
         line = 0,
+        column = 0,
         exit_code = 1,
         trace = {},
     };
 };
 
 fun[exp] make_err_syntax(chunk: str, line: int, msg: str, is_eof: bol): LuaErr = {
+    return make_err_syntax_at(chunk, line, 0, msg, is_eof);
+};
+
+// Syntax error with a 1-based byte column; column 0 means only the line is known.
+fun[exp] make_err_syntax_at(chunk: str, line: int, column: int, msg: str, is_eof: bol): LuaErr = {
     var[mut] k: int = ERR_SYNTAX;
     if (is_eof) { k = ERR_EOF; };
     return {
@@ -73,6 +81,7 @@ fun[exp] make_err_syntax(chunk: str, line: int, msg: str, is_eof: bol): LuaErr =
         msg = msg,
         chunk = chunk,
         line = line,
+        column = column,
         exit_code = 1,
         trace = {},
     };
@@ -85,6 +94,7 @@ fun[exp] make_err_fuel(limit: int): LuaErr = {
         msg = "evaluation ran more than " + std::fmt::int_to_str(limit) + " instructions",
         chunk = "",
         line = 0,
+        column = 0,
         exit_code = 1,
         trace = {},
     };
@@ -97,6 +107,7 @@ fun[exp] make_err_memory(limit: int): LuaErr = {
         msg = "evaluation allocated more than " + std::fmt::int_to_str(limit) + " bytes",
         chunk = "",
         line = 0,
+        column = 0,
         exit_code = 1,
         trace = {},
     };
@@ -109,6 +120,7 @@ fun[exp] make_err_exit(code: int): LuaErr = {
         msg = "",
         chunk = "",
         line = 0,
+        column = 0,
         exit_code = code,
         trace = {},
     };

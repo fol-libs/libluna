@@ -440,6 +440,45 @@ pro[exp] set_field_str(vm[mut, bor]: Vm, tid: int, name: str, v: value::Value): 
     return;
 };
 
+// Fresh empty table marked as a list or as a map.
+pro[exp] empty_marked(vm[mut, bor]: Vm, as_list: bol): int = {
+    var tid: int = table_new(vm, 0, 0);
+    if (as_list) {
+        vm.tables[tid].metatable = vm.empty_list_mt;
+    } else {
+        vm.tables[tid].metatable = vm.empty_map_mt;
+    };
+    return tid;
+};
+
+fun[exp] is_marked_list(vm[bor]: Vm, tid: int): bol = {
+    return vm.tables[tid].metatable == vm.empty_list_mt;
+};
+
+fun[exp] is_marked_map(vm[bor]: Vm, tid: int): bol = {
+    return vm.tables[tid].metatable == vm.empty_map_mt;
+};
+
+// Forget the modules whose `require` is still running in frames[from..] of a thread.
+pro[exp] release_loading(vm[mut, bor]: Vm, tid: int, from: int): non = {
+    var n: int = .len(vm.threads[tid].frames);
+    var[mut] i: int = from;
+    while (i < n) {
+        if (vm.threads[tid].frames[i].cont_op == CONT_REQUIRE) {
+            var name_v: value::Value = vm.threads[tid].frames[i].cont_list[0];
+            var set_v: value::Value = vm.threads[tid].frames[i].cont_list[1];
+            when([bor]set_v) {
+                is(value::Value::Table(set_id)) {
+                    if (check(table_raw_set(vm, set_id, name_v, value::Value::Nil))) {};
+                }
+                * {}
+            };
+        };
+        i = i + 1;
+    };
+    return;
+};
+
 // Convenience: register a native callback into a table.
 pro[exp] register_native(vm[mut, bor]: Vm, tid: int, name: str, kind: int, tag: int): int = {
     var nid: int = native_new(vm, kind, tag, name, {});

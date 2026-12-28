@@ -1,0 +1,225 @@
+// Limits, diagnostics, declaration sites, empty markers and generated definitions of functional mode.
+
+con FUNC_TMP: str = "/tmp/libluna-fol-test-functional";
+
+fun no_result(): libluna::functional::Evaluated = {
+    return {
+        value = libluna::functional::new_data_store(),
+        declarations = libluna::functional::new_data_store(),
+        declaration_locations = {},
+        files = {},
+        input_hash = "",
+        output_hash = "",
+        cached = false,
+    };
+};
+
+pro[] put(name: str, text: str): int = {
+    return .write_file(FUNC_TMP + "/" + name, text);
+};
+
+// The error of an evaluation, or "" when it succeeds.
+pro[] eval_error(name: str, opts[bor]: libluna::functional::EvalOptions): str = {
+    var[mut] problem: str = "";
+    var _ev: libluna::functional::Evaluated = libluna::functional::evaluate(FUNC_TMP + "/" + name, opts) || on(e) {
+        problem = e;
+        no_result()
+    };
+    return problem;
+};
+
+pro[] expect_error(label: str, name: str, opts[bor]: libluna::functional::EvalOptions, needle: str): int = {
+    var problem: str = eval_error(name, opts);
+    if (.len(problem) > 0 and std::strn::contains(problem, needle)) { return expect_true(label, true); };
+    std::io::echo_str("     got: " + problem);
+    return expect_true(label, false);
+};
+
+fun sites_text(sites[bor]: vec[opt[libluna::heap::SourceSite]]): str = {
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < .len(sites)) {
+        if (i > 0) { out = out + ","; };
+        when(sites[i]) { on(site) { out = out + libluna::functional::format_site([bor]site); } * { out = out + "-"; } };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun location_text(diag[bor]: libluna::functional::Diagnostic): str = {
+    when(diag.location) { on(site) { return libluna::functional::format_site([bor]site); } * {} };
+    return "-";
+};
+
+pro[] with_add_api(): libluna::functional::EvalOptions = {
+    var[mut] opts: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    opts.has_api = true;
+    opts.api_name = "api";
+    libluna::functional::api_record([mut, bor]opts.api, "add");
+    return opts;
+};
+
+pro[] test_limits(): int = {
+    var[mut] bad: int = 0;
+    put("dag.lua", "local t = { 1 } for _ = 1, 30 do t = { t, t } end return t");
+    put("dag_json.lua", "local t = { 1 } for _ = 1, 30 do t = { t, t } end return lib.to_json(t)");
+    put("big.txt", std::strn::repeat("x", 2048));
+    put("read_big.lua", "return read_file('big.txt')");
+    put("f1.txt", "a");
+    put("f2.txt", "b");
+    put("many_files.lua", "return read_file('f1.txt') .. read_file('f1.txt') .. read_file('f2.txt')");
+    put("dir.lua", "return read_dir('.')");
+    put("decls.lua", "for i = 1, 5 do api.add(i) end return true");
+    put("text.lua", "return string.rep('y', 5000)");
+    put("deep.lua", "local t = {} for _ = 1, 400 do t = { t } end return t");
+
+    var[mut] tight: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    tight.data_limits.max_nodes = 512;
+    bad = bad + expect_error("a shared table expands within the node limit", "dag.lua", [bor]tight, "value exceeds maximum node limit of 512");
+    bad = bad + expect_error("encoders use the evaluation's node limit", "dag_json.lua", [bor]tight, "value exceeds maximum node limit of 512");
+    var[mut] small: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    small.data_limits.max_bytes = 4096;
+    bad = bad + expect_error("strings count against the byte limit", "text.lua", [bor]small, "value: value exceeds maximum byte limit of 4096");
+    var[mut] brief: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    brief.data_limits.max_encoded_bytes = 4096;
+    bad = bad + expect_error("the encoded output is limited", "text.lua", [bor]brief, "encoded output exceeds maximum byte limit of 4096");
+    var[mut] shallow: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    bad = bad + expect_true("400 nested tables are within the default depth", eval_error("deep.lua", [bor]shallow) == "");
+    shallow.data_limits.max_depth = 100;
+    bad = bad + expect_error("the depth limit can be lowered", "deep.lua", [bor]shallow, "tables are nested too deeply");
+
+    var[mut] files: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    files.host_limits.max_file_bytes = 512;
+    bad = bad + expect_error("a single file is limited", "read_big.lua", [bor]files, "cannot read 'big.txt': file exceeds maximum size of 512 bytes");
+    var[mut] total: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    total.host_limits.max_total_read_bytes = 2050;
+    bad = bad + expect_error("the bytes read are limited in total", "read_big.lua", [bor]total, "cumulative bytes read exceeds maximum limit of 2050");
+    var[mut] counted: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    counted.host_limits.max_files = 1;
+    bad = bad + expect_error("the number of files is limited", "many_files.lua", [bor]counted, "cannot read 'f2.txt': read file count exceeds maximum limit of 1");
+    var[mut] entries: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    entries.host_limits.max_dir_entries = 2;
+    bad = bad + expect_error("directory listings are limited", "dir.lua", [bor]entries, "directory exceeds maximum entry limit of 2");
+    var[mut] declared: libluna::functional::EvalOptions = with_add_api();
+    declared.host_limits.max_declarations = 3;
+    bad = bad + expect_error("recorded declarations are limited", "decls.lua", [bor]declared, "recorded declarations exceed maximum limit of 3");
+    return bad;
+};
+
+pro[] test_diagnostics(): int = {
+    var[mut] bad: int = 0;
+    var opts: libluna::functional::EvalOptions = libluna::functional::default_eval_options();
+    put("bad_syntax.lua", "local x = 1\nlocal y = + )\nreturn x");
+    put("bad_goto.lua", "local x = 1\ngoto nowhere\n");
+    put("use_bad.lua", "return import('bad_syntax.lua')");
+    put("a.lua", "local v = import('b.lua')\nreturn v");
+    put("b.lua", "local x = 1\nerror('broken')");
+    put("sites.lua", "\napi.add('first')\n\napi.add('second')\nreturn true");
+    put("sites_moved.lua", "\n\n\napi.add('first')\napi.add('second')\nreturn true");
+
+    var syntax: str = eval_error("bad_syntax.lua", [bor]opts);
+    var syntax_diag: libluna::functional::Diagnostic = libluna::functional::eval_diagnostic(syntax);
+    bad = bad + expect_true("syntax errors carry a line and column", location_text([bor]syntax_diag) == "bad_syntax.lua:2:11");
+    bad = bad + expect_true("syntax errors show the source line", std::strn::ends_with(syntax, "\n  2 | local y = + )\n    |           ^"));
+    var jump: str = eval_error("bad_goto.lua", [bor]opts);
+    bad = bad + expect_true("compile errors show the source line", std::strn::starts_with(jump, "bad_goto.lua:2: ") and std::strn::ends_with(jump, "\n  2 | goto nowhere"));
+    var nested: str = eval_error("use_bad.lua", [bor]opts);
+    bad = bad + expect_true("an import names the position that failed", std::strn::contains(nested, "bad_syntax.lua:2:11: "));
+
+    var raised: libluna::functional::Diagnostic = libluna::functional::eval_diagnostic(eval_error("a.lua", [bor]opts));
+    var trace_ok: bol = .len(raised.trace) == 1 and raised.trace[0].file == "a.lua" and raised.trace[0].line == 1;
+    bad = bad + expect_true("runtime errors give a location and an import trace", location_text([bor]raised) == "b.lua:2" and trace_ok);
+
+    var[mut] cached: libluna::functional::EvalOptions = with_add_api();
+    cached.has_cache = true;
+    cached.cache_dir = FUNC_TMP + "/cache";
+    var ev1: libluna::functional::Evaluated = libluna::functional::evaluate(FUNC_TMP + "/sites.lua", [bor]cached) || on(_e) { no_result() };
+    bad = bad + expect_true("declarations record their call sites", sites_text([bor]ev1.declaration_locations) == "sites.lua:2,sites.lua:4");
+    var ev2: libluna::functional::Evaluated = libluna::functional::evaluate(FUNC_TMP + "/sites.lua", [bor]cached) || on(_e) { no_result() };
+    bad = bad + expect_true("the cache keeps call sites", ev2.cached and sites_text([bor]ev2.declaration_locations) == "sites.lua:2,sites.lua:4");
+    var ev3: libluna::functional::Evaluated = libluna::functional::evaluate(FUNC_TMP + "/sites_moved.lua", [bor]cached) || on(_e) { no_result() };
+    bad = bad + expect_true("call sites are not part of the output hash", .len(ev1.output_hash) == 64 and ev3.output_hash == ev1.output_hash);
+    return bad;
+};
+
+pro[] text_data(text: str): libluna::functional::DataStore = {
+    var[mut] ds: libluna::functional::DataStore = libluna::functional::new_data_store();
+    ds.root = libluna::functional::data_add_str([mut, bor]ds, text);
+    return ds;
+};
+
+pro[] inferred(json: str): str = {
+    var ds: libluna::functional::DataStore = libluna::functional::data_from_json(json) || on(_e) { return "(bad json)"; };
+    var root: int = ds.root;
+    return libluna::functional::infer_lua_type([bor]ds, root);
+};
+
+pro[] test_definitions(): int = {
+    var[mut] bad: int = 0;
+    var[mut] api: libluna::functional::Api = libluna::functional::api_new();
+    libluna::functional::api_doc([mut, bor]api, "Oslo configuration API.");
+    var[mut] set_spec: libluna::functional::FnSpec = libluna::functional::fn_spec();
+    libluna::functional::fn_spec_doc([mut, bor]set_spec, "Set an environment variable.");
+    libluna::functional::fn_spec_param([mut, bor]set_spec, "key", "string");
+    libluna::functional::fn_spec_param([mut, bor]set_spec, "value", "string");
+    libluna::functional::api_record_with([mut, bor]api, "env.set", set_spec);
+    libluna::functional::api_record([mut, bor]api, "env.unset");
+    var[mut] pwd_spec: libluna::functional::FnSpec = libluna::functional::fn_spec();
+    libluna::functional::fn_spec_doc([mut, bor]pwd_spec, "Current working directory.");
+    libluna::functional::api_returning_with([mut, bor]api, "sys.pwd", text_data("/srv"), pwd_spec);
+    libluna::functional::api_value_with([mut, bor]api, "version", text_data("1.2"), "Host version.");
+    var ports: libluna::functional::DataStore = libluna::functional::data_from_json("[80, 443]") || on(_e) { libluna::functional::new_data_store() };
+    libluna::functional::api_value([mut, bor]api, "ports", ports);
+
+    bad = bad + expect_true("an API generates deterministic definitions", libluna::functional::api_definitions([bor]api, "oslo") ==
+        "---@meta oslo\n\n"
+        + "---Oslo configuration API.\n---@class oslo\n---@field env oslo.env\n---@field ports integer[]\n"
+        + "---@field sys oslo.sys\n---@field version string Host version.\noslo = {}\n\n"
+        + "---@class oslo.env\noslo.env = {}\n\n"
+        + "---Set an environment variable.\n---@param key string\n---@param value string\nfunction oslo.env.set(key, value) end\n\n"
+        + "---@param ... any\nfunction oslo.env.unset(...) end\n\n"
+        + "---@class oslo.sys\noslo.sys = {}\n\n"
+        + "---Current working directory.\n---@return string\nfunction oslo.sys.pwd() end\n");
+
+    var[mut] ls: libluna::functional::LuaLs = libluna::functional::luals_new("app");
+    var[mut] on_spec: libluna::functional::FnSpec = libluna::functional::fn_spec();
+    libluna::functional::fn_spec_param_doc([mut, bor]on_spec, "event", "string", "The event name.");
+    libluna::functional::fn_spec_optional_param([mut, bor]on_spec, "handler", "fun(...: any)");
+    libluna::functional::fn_spec_vararg([mut, bor]on_spec, "any");
+    libluna::functional::fn_spec_returns_doc([mut, bor]on_spec, "integer", "The callback id.");
+    libluna::functional::luals_function([mut, bor]ls, "on", on_spec);
+    bad = bad + expect_true("function specs render parameters and returns", libluna::functional::luals_render([bor]ls) ==
+        "---@meta app\n\n---@class app\napp = {}\n\n"
+        + "---@param event string The event name.\n---@param handler? fun(...: any)\n---@param ... any\n"
+        + "---@return integer The callback id.\nfunction app.on(event, handler, ...) end\n");
+
+    bad = bad + expect_true("types are inferred from data",
+        inferred("[]") == "any[]" and inferred("[1, 2.5]") == "any[]" and inferred("{}") == "table"
+        and inferred("[{\"a\": 1}]") == "({ a: integer })[]"
+        and inferred("{\"b\": [true], \"a\": null}") == "{ a: nil, b: boolean[] }"
+        and inferred("{\"x-y\": 1, \"z\": 2}") == "table<string, integer>"
+        and inferred("{\"x-y\": 1, \"z\": \"s\"}") == "table<string, any>");
+    return bad;
+};
+
+pro[] test_functional_apis(): int = {
+    var _rm0: int = .remove_dir_all(FUNC_TMP);
+    var _md: int = .make_dir(FUNC_TMP);
+    var[mut] bad: int = 0;
+    bad = bad + run_func_ok("empty list and map markers round trip",
+        "local el, em, t = lib.empty_list(), lib.empty_map(), lib.types\n"
+        + "assert(lib.is_list(el) and not lib.is_list(em) and not lib.is_list({}))\n"
+        + "assert(lib.to_json(el) == '[]' and lib.to_json(em) == '{}' and lib.to_json({}) == '{}')\n"
+        + "assert(lib.to_json(lib.check({}, t.list(t.string))) == '[]' and lib.to_json(lib.check({}, t.map(t.string))) == '{}')\n"
+        + "assert(lib.to_json(lib.filter({ 1, 2 }, function() return false end)) == '[]' and lib.to_json(lib.range(5, 1)) == '[]')\n"
+        + "assert(lib.to_json(lib.from_json('[]')) == '[]' and lib.to_json(lib.from_json('{}')) == '{}')\n"
+        + "assert(lib.to_toml(lib.from_toml('items = []')) == 'items = []\\n')\n"
+        + "assert(lib.equal(el, lib.empty_list()) and not lib.equal(el, em) and not lib.equal(el, {}) and lib.equal(em, {}))\n"
+        + "assert(not pcall(lib.check, el, t.map(t.string)) and not pcall(lib.check, em, t.list(t.string)))\n"
+        + "assert(not pcall(function() getmetatable(el).x = 1 end))\n");
+    bad = bad + test_limits();
+    bad = bad + test_diagnostics();
+    bad = bad + test_definitions();
+    var _rm1: int = .remove_dir_all(FUNC_TMP);
+    return bad;
+};

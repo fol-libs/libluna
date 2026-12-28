@@ -1,8 +1,8 @@
 // Functional VM construction, pure stdlib overrides, private lib.lua natives,
 // root-confined import/read_file/read_dir, registration Api, schema checking, and cache.
 
-con FUNC_FORMAT: str = "luna-functional-1";
-con FUNC_VERSION: str = "0.7.1";
+con FUNC_FORMAT: str = "luna-functional-2";
+con FUNC_VERSION: str = "0.8.0";
 con FUNC_DEFAULT_FUEL: int = 4294967296;
 con FUNC_DEFAULT_MEMORY: int = 1073741824;
 
@@ -23,6 +23,10 @@ con FUNC_READ_FILE: int = 13;
 con FUNC_READ_DIR: int = 14;
 con FUNC_AK_RECORD: int = 15;
 con FUNC_AK_RETURNING: int = 16;
+con FUNC_NATIVE_EMPTY_LIST: int = 17;
+con FUNC_NATIVE_EMPTY_MAP: int = 18;
+con FUNC_NATIVE_IS_LIST: int = 19;
+con FUNC_NATIVE_IS_MAP: int = 20;
 
 // Registration API entry kinds.
 con[exp] AK_RECORD: int = 0;
@@ -33,10 +37,13 @@ typ[exp] ApiEntry: rec = {
     path: str,
     kind: int,
     data: DataStore,
+    spec: opt[FnSpec],
+    doc: opt[str],
 };
 
 typ[exp] Api: rec = {
     entries: vec[ApiEntry],
+    doc: opt[str],
 };
 
 typ[exp] EvalOptions: rec = {
@@ -53,38 +60,98 @@ typ[exp] EvalOptions: rec = {
     fuel: int,
     has_memory: bol,
     memory_limit: int,
+    data_limits: heap::DataLimits,
+    host_limits: heap::HostLimits,
 };
 
 typ[exp] Evaluated: rec = {
     value: DataStore,
     declarations: DataStore,
+    declaration_locations: vec[opt[heap::SourceSite]],
     files: vec[FileHashEntry],
     input_hash: str,
     output_hash: str,
     cached: bol,
 };
 
+// Structured view of an evaluation error; `trace` lists the import sites, innermost first.
+typ[exp] Diagnostic: rec = {
+    message: str,
+    location: opt[heap::SourceSite],
+    trace: vec[heap::SourceSite],
+};
+
 fun[exp] api_new(): Api = {
-    return { entries = {} };
+    return { entries = {}, doc = nil };
+};
+
+pro[exp] api_doc(a[mut, bor]: Api, doc: str): non = {
+    a.doc = doc;
+    return;
+};
+
+pro api_push(a[mut, bor]: Api, path: str, kind: int, ds: DataStore, spec: opt[FnSpec], doc: opt[str]): non = {
+    var ent: ApiEntry = { path = path, kind = kind, data = [mov]ds, spec = spec, doc = doc };
+    a.entries.push([mov]ent);
+    return;
 };
 
 pro[exp] api_record(a[mut, bor]: Api, path: str): non = {
-    var empty: DataStore = new_data_store();
-    var ent: ApiEntry = { path = path, kind = AK_RECORD, data = [mov]empty };
-    a.entries.push([mov]ent);
+    api_push(a, path, AK_RECORD, new_data_store(), nil, nil);
+    return;
+};
+
+pro[exp] api_record_with(a[mut, bor]: Api, path: str, spec: FnSpec): non = {
+    api_push(a, path, AK_RECORD, new_data_store(), spec, nil);
     return;
 };
 
 pro[exp] api_returning(a[mut, bor]: Api, path: str, ds: DataStore): non = {
-    var ent: ApiEntry = { path = path, kind = AK_RETURNING, data = [mov]ds };
-    a.entries.push([mov]ent);
+    api_push(a, path, AK_RETURNING, ds, nil, nil);
+    return;
+};
+
+pro[exp] api_returning_with(a[mut, bor]: Api, path: str, ds: DataStore, spec: FnSpec): non = {
+    api_push(a, path, AK_RETURNING, ds, spec, nil);
     return;
 };
 
 pro[exp] api_value(a[mut, bor]: Api, path: str, ds: DataStore): non = {
-    var ent: ApiEntry = { path = path, kind = AK_VALUE, data = [mov]ds };
-    a.entries.push([mov]ent);
+    api_push(a, path, AK_VALUE, ds, nil, nil);
     return;
+};
+
+pro[exp] api_value_with(a[mut, bor]: Api, path: str, ds: DataStore, doc: str): non = {
+    api_push(a, path, AK_VALUE, ds, nil, doc);
+    return;
+};
+
+// `---@meta` lua-language-server definitions of an API exposed as `root_name`.
+pro[exp] api_definitions(a[bor]: Api, root_name: str): str = {
+    var[mut] ls: LuaLs = luals_new(root_name);
+    when(a.doc) { on(text) { luals_doc([mut, bor]ls, text); } * {} };
+    var[mut] i: int = 0;
+    while (i < .len(a.entries)) {
+        var path: str = a.entries[i].path;
+        var k: int = a.entries[i].kind;
+        if (k == AK_VALUE) {
+            var value_doc: opt[str] = a.entries[i].doc;
+            luals_data_value([mut, bor]ls, path, [bor]a.entries[i].data, value_doc);
+        } else {
+            var[mut] spec: FnSpec = fn_spec();
+            var[mut] given: bol = false;
+            when(a.entries[i].spec) { on(s) { spec = s; given = true; } * {} };
+            if (k == AK_RECORD and not given) {
+                fn_spec_vararg([mut, bor]spec, "any");
+            } else if (k == AK_RETURNING and .len(spec.returns) == 0) {
+                var root: int = a.entries[i].data.root;
+                fn_spec_returns([mut, bor]spec, infer_lua_type([bor]a.entries[i].data, root));
+            };
+            luals_function([mut, bor]ls, path, spec);
+        };
+        i = i + 1;
+    };
+    return luals_render([bor]ls);
 };
 
 pro[exp] default_eval_options(): EvalOptions = {
@@ -106,6 +173,8 @@ pro[exp] default_eval_options(): EvalOptions = {
         fuel = FUNC_DEFAULT_FUEL,
         has_memory = true,
         memory_limit = FUNC_DEFAULT_MEMORY,
+        data_limits = heap::default_data_limits(),
+        host_limits = heap::default_host_limits(),
     };
 };
 
@@ -149,7 +218,8 @@ pro resolve_in_root(root_dir: str, name: str): str / str = {
 };
 
 // Read directory entries inside `root_dir` as canonical DataStore map { name = "file"|"directory"|"other" }.
-pro read_dir_listing(root_dir: str, name: str): DataStore / str = {
+// A negative `max_entries` is no limit.
+pro read_dir_listing(root_dir: str, name: str, max_entries: int): DataStore / str = {
     var[mut] target: str = "";
     if (name == ".") {
         target = root_dir;
@@ -162,6 +232,9 @@ pro read_dir_listing(root_dir: str, name: str): DataStore / str = {
     var names: vec[str] = .dir_entries(target);
     if (std::os::failed()) {
         report std::os::error();
+    };
+    if (max_entries >= 0 and .len(names) > max_entries) {
+        report "directory exceeds maximum entry limit of " + std::fmt::int_to_str(max_entries);
     };
     var[mut] ds: DataStore = new_data_store();
     var[mut] pairs: vec[DataPair] = {};
@@ -190,6 +263,31 @@ pro read_dir_listing(root_dir: str, name: str): DataStore / str = {
     return ds;
 };
 
+// Read a whole file of at most `limit` bytes; a negative limit is no limit.
+pro read_bounded(path: str, limit: int): vec[u8] / str = {
+    var got: host::FileRead = host::read_limited(path, limit);
+    if (got.over) { report "file exceeds maximum size of " + std::fmt::int_to_str(limit) + " bytes"; };
+    if (.len(got.error) > 0) { report got.error; };
+    return got.bytes;
+};
+
+// Read a file below the root within the host limits and record its content hash.
+pro read_tracked(v[mut, bor]: heap::Vm, name: str): vec[u8] / str = {
+    var max_files: int = v.func_host_limits.max_files;
+    if (max_files >= 0 and not v.func_files.contains(name) and .len(v.func_files) >= max_files) {
+        report "read file count exceeds maximum limit of " + std::fmt::int_to_str(max_files);
+    };
+    var resolved: str = resolve_in_root(v.func_root, name) || report;
+    var bytes: vec[u8] = read_bounded(resolved, v.func_host_limits.max_file_bytes) || report;
+    var max_total: int = v.func_host_limits.max_total_read_bytes;
+    if (max_total >= 0 and v.func_read_bytes + .len(bytes) > max_total) {
+        report "cumulative bytes read exceeds maximum limit of " + std::fmt::int_to_str(max_total);
+    };
+    v.func_read_bytes = v.func_read_bytes + .len(bytes);
+    v.func_files.insert(name, content_hash_bytes([bor]bytes));
+    return bytes;
+};
+
 fun func_next_successor(v[bor]: heap::Vm, tbl_id: int, after[bor]: value::Value): vec[value::Value] / str = {
     if (not value::is_nil(after) and heap::functional_key_rank(after) < 0) {
         report "cannot iterate a table with " + value::type_name(after) + " keys in functional mode";
@@ -213,54 +311,40 @@ fun func_next_successor(v[bor]: heap::Vm, tbl_id: int, after[bor]: value::Value)
     return nil_out;
 };
 
-fun func_caller_site(v[bor]: heap::Vm, tid: int, skip_lib: bol): opt[str] = {
-    var flen: int = .len(v.threads[tid].frames);
-    if (not skip_lib) {
-        // For import(): inspect only the immediate caller frame below the native frame.
-        var caller_i: int = flen - 2;
-        if (caller_i >= 0 and v.threads[tid].frames[caller_i].kind == heap::FRAME_LUA) {
-            var cid: int = v.threads[tid].frames[caller_i].closure_id;
-            var pid: int = v.closures[cid].proto_id;
-            var[mut] clean: str = v.protos[pid].source;
-            if (std::strn::starts_with(clean, "=")) {
-                clean = .str_sub(clean, 1, .len(clean) - 1);
-            };
-            var pc: int = v.threads[tid].frames[caller_i].pc;
-            var[mut] line: int = 0;
-            var lpc: int = pc - 1;
-            if (lpc >= 0 and lpc < .len(v.protos[pid].lines)) {
-                line = v.protos[pid].lines[lpc];
-            } else if (pc >= 0 and pc < .len(v.protos[pid].lines)) {
-                line = v.protos[pid].lines[pc];
-            };
-            return clean + ":" + std::fmt::int_to_str(line);
-        };
-        return nil;
+// Chunk name and current line of one frame, or nil when it is not a Lua frame.
+fun frame_site(v[bor]: heap::Vm, tid: int, frame_i: int): opt[heap::SourceSite] = {
+    if (frame_i < 0 or v.threads[tid].frames[frame_i].kind != heap::FRAME_LUA) { return nil; };
+    var cid: int = v.threads[tid].frames[frame_i].closure_id;
+    var pid: int = v.closures[cid].proto_id;
+    var[mut] clean: str = v.protos[pid].source;
+    if (std::strn::starts_with(clean, "=")) {
+        clean = .str_sub(clean, 1, .len(clean) - 1);
     };
-    var[mut] i: int = flen - 1;
+    var pc: int = v.threads[tid].frames[frame_i].pc;
+    var lpc: int = .max(pc - 1, 0);
+    var[mut] line: int = 0;
+    if (lpc < .len(v.protos[pid].lines)) { line = v.protos[pid].lines[lpc]; };
+    var site: heap::SourceSite = { file = clean, line = line, column = 0 };
+    return site;
+};
+
+// The nearest Lua frame, optionally passing over the frames of `lib` itself.
+fun nearest_site(v[bor]: heap::Vm, tid: int, skip_lib: bol): opt[heap::SourceSite] = {
+    var[mut] i: int = .len(v.threads[tid].frames) - 1;
     while (i >= 0) {
-        if (v.threads[tid].frames[i].kind == heap::FRAME_LUA) {
-            var cid: int = v.threads[tid].frames[i].closure_id;
-            var pid: int = v.closures[cid].proto_id;
-            var[mut] clean: str = v.protos[pid].source;
-            if (std::strn::starts_with(clean, "=")) {
-                clean = .str_sub(clean, 1, .len(clean) - 1);
-            };
-            if (clean != "lib") {
-                var pc: int = v.threads[tid].frames[i].pc;
-                var[mut] line: int = 0;
-                var lpc: int = pc - 1;
-                if (lpc >= 0 and lpc < .len(v.protos[pid].lines)) {
-                    line = v.protos[pid].lines[lpc];
-                } else if (pc >= 0 and pc < .len(v.protos[pid].lines)) {
-                    line = v.protos[pid].lines[pc];
-                };
-                return clean + ":" + std::fmt::int_to_str(line);
-            };
+        when(frame_site(v, tid, i)) {
+            on(site) { if (not skip_lib or site.file != "lib") { return site; }; }
+            * {}
         };
         i = i - 1;
     };
     return nil;
+};
+
+fun[exp] format_site(site[bor]: heap::SourceSite): str = {
+    var text: str = site.file + ":" + std::fmt::int_to_str(site.line);
+    if (site.column > 0) { return text + ":" + std::fmt::int_to_str(site.column); };
+    return text;
 };
 
 fun import_is_active(v[bor]: heap::Vm, name: str): bol = {
@@ -398,6 +482,7 @@ pro dispatch_func_cb(
     };
 
     if (tag == FUNC_NATIVE_ENCODE) {
+        var limits: heap::DataLimits = v.func_data_limits;
         var val_arg: value::Value = stdlib::arg_at([bor]v, tid, base, argc, 0);
         var fmt_str: str = stdlib::check_str_arg(v, tid, base, argc, 1, "encode") || on(e) {
             return stdlib::ret_err(e);
@@ -412,7 +497,7 @@ pro dispatch_func_cb(
         var[mut] dsf: bol = false;
         var[mut] dserr: str = "";
         var empty_ds: DataStore = new_data_store();
-        var ds: DataStore = data_from_value([bor]v, [bor]val_arg) || on(e) {
+        var ds: DataStore = data_from_value_with_limits([bor]v, [bor]val_arg, limits) || on(e) {
             dsf = true;
             dserr = "value" + e.path + ": " + e.message;
             empty_ds
@@ -421,19 +506,19 @@ pro dispatch_func_cb(
         var ds_r: int = ds.root;
         var[mut] out_s: str = "";
         if (fmt_str == "json") {
-            out_s = data_to_json([bor]ds, ds_r, is_pretty) || on(e) {
+            out_s = data_to_json_with_limits([bor]ds, ds_r, is_pretty, limits) || on(e) {
                 return stdlib::ret_err("value" + e.path + ": " + e.message);
             };
         } else if (fmt_str == "toml") {
-            out_s = data_to_toml([bor]ds, ds_r) || on(e) {
+            out_s = data_to_toml_with_limits([bor]ds, ds_r, limits) || on(e) {
                 return stdlib::ret_err("value" + e.path + ": " + e.message);
             };
         } else if (fmt_str == "yaml") {
-            out_s = data_to_yaml([bor]ds, ds_r) || on(e) {
+            out_s = data_to_yaml_with_limits([bor]ds, ds_r, limits) || on(e) {
                 return stdlib::ret_err("value" + e.path + ": " + e.message);
             };
         } else if (fmt_str == "ini") {
-            out_s = data_to_ini([bor]ds, ds_r) || on(e) {
+            out_s = data_to_ini_with_limits([bor]ds, ds_r, limits) || on(e) {
                 return stdlib::ret_err("value" + e.path + ": " + e.message);
             };
         } else {
@@ -444,6 +529,7 @@ pro dispatch_func_cb(
     };
 
     if (tag == FUNC_NATIVE_DECODE) {
+        var limits: heap::DataLimits = v.func_data_limits;
         var raw_arg: value::Value = stdlib::arg_at([bor]v, tid, base, argc, 0);
         var[mut] raw_bytes: vec[u8] = {};
         when([bor]raw_arg) {
@@ -461,18 +547,39 @@ pro dispatch_func_cb(
         var[mut] derr: str = "";
         var[mut] ds: DataStore = new_data_store();
         if (fmt_str == "json") {
-            ds = data_from_json(text) || on(e) { dfail = true; derr = format_data_err([bor]e); new_data_store() };
+            ds = data_from_json_with_limits(text, limits) || on(e) { dfail = true; derr = format_data_err([bor]e); new_data_store() };
         } else if (fmt_str == "toml") {
-            ds = data_from_toml(text) || on(e) { dfail = true; derr = format_data_err([bor]e); new_data_store() };
+            ds = data_from_toml_with_limits(text, limits) || on(e) { dfail = true; derr = format_data_err([bor]e); new_data_store() };
         } else {
             return stdlib::ret_err("unknown encoding");
         };
         if (dfail) { return stdlib::ret_err(derr); };
         var ds_r2: int = ds.root;
-        var out_v: value::Value = data_to_value(v, [bor]ds, ds_r2) || on(e) {
+        var out_v: value::Value = data_to_value_with_limits(v, [bor]ds, ds_r2, limits) || on(e) {
             return stdlib::ret_err(format_data_err([bor]e));
         };
         return stdlib::ret_one(v, tid, ret_dest, out_v);
+    };
+
+    if (tag == FUNC_NATIVE_EMPTY_LIST or tag == FUNC_NATIVE_EMPTY_MAP) {
+        var marked: int = heap::empty_marked(v, tag == FUNC_NATIVE_EMPTY_LIST);
+        return stdlib::ret_one(v, tid, ret_dest, value::Value::Table(marked));
+    };
+
+    if (tag == FUNC_NATIVE_IS_LIST or tag == FUNC_NATIVE_IS_MAP) {
+        var tested: value::Value = stdlib::arg_at([bor]v, tid, base, argc, 0);
+        var[mut] marked: bol = false;
+        when([bor]tested) {
+            is(value::Value::Table(id)) {
+                if (tag == FUNC_NATIVE_IS_LIST) {
+                    marked = heap::is_marked_list([bor]v, id);
+                } else {
+                    marked = heap::is_marked_map([bor]v, id);
+                };
+            }
+            * {}
+        };
+        return stdlib::ret_one(v, tid, ret_dest, value::Value::Bool(marked));
     };
 
     if (tag == FUNC_NATIVE_FREEZE) {
@@ -543,10 +650,9 @@ pro dispatch_func_cb(
     };
 
     if (tag == FUNC_NATIVE_CALLER) {
-        var site_opt: opt[str] = func_caller_site([bor]v, tid, true);
-        when(site_opt) {
+        when(nearest_site([bor]v, tid, true)) {
             on(s) {
-                var sid: int = heap::intern_str(v, s);
+                var sid: int = heap::intern_str(v, format_site([bor]s));
                 return stdlib::ret_one(v, tid, ret_dest, value::Value::Str(sid));
             }
             * { return stdlib::ret_one(v, tid, ret_dest, value::Value::Nil); }
@@ -565,23 +671,9 @@ pro dispatch_func_cb(
             return stdlib::ret_err("read_file: the name is not UTF-8");
         };
         var fname: str = .str_from_bytes(name_bytes);
-        var froot: str = v.func_root;
-        var resolved: str = resolve_in_root(froot, fname) || on(e) {
+        var raw: vec[u8] = read_tracked(v, fname) || on(e) {
             return stdlib::ret_err("cannot read '" + fname + "': " + e);
         };
-        if (.is_dir(resolved)) {
-            return stdlib::ret_err("cannot read '" + fname + "': Is a directory");
-        };
-        var rfh: int = std::fs::open_read(resolved);
-        if (rfh < 0) {
-            return stdlib::ret_err("cannot read '" + fname + "': " + std::os::error());
-        };
-        std::fs::close(rfh);
-        var raw: vec[u8] = .read_bytes(resolved);
-        if (std::os::failed()) {
-            return stdlib::ret_err("cannot read '" + fname + "': " + std::os::error());
-        };
-        v.func_files.insert(fname, content_hash_bytes([bor]raw));
         var sid: int = heap::intern_bytes(v, [mov]raw);
         return stdlib::ret_one(v, tid, ret_dest, value::Value::Str(sid));
     };
@@ -601,7 +693,7 @@ pro dispatch_func_cb(
         var[mut] lfail: bol = false;
         var[mut] lerr: str = "";
         var empty_lds: DataStore = new_data_store();
-        var listing: DataStore = read_dir_listing(froot, dname) || on(e) {
+        var listing: DataStore = read_dir_listing(froot, dname, v.func_host_limits.max_dir_entries) || on(e) {
             lfail = true;
             lerr = "cannot read the directory '" + dname + "': " + e;
             empty_lds
@@ -632,10 +724,10 @@ pro dispatch_func_cb(
             var cached_v: value::Value = v.func_import_cache[name];
             return stdlib::ret_one(v, tid, ret_dest, cached_v);
         };
-        var site_opt: opt[str] = func_caller_site([bor]v, tid, false);
         var[mut] site: str = "";
-        when(site_opt) {
-            on(s) { site = s; }
+        var caller_i: int = .len(v.threads[tid].frames) - 2;
+        when(frame_site([bor]v, tid, caller_i)) {
+            on(s) { site = format_site([bor]s); }
             * {
                 var slen: int = .len(v.func_import_stack);
                 if (slen > 0) {
@@ -648,23 +740,9 @@ pro dispatch_func_cb(
         if (import_is_active([bor]v, name)) {
             return stdlib::ret_err("import cycle through '" + name + "', imported from " + site);
         };
-        var froot: str = v.func_root;
-        var resolved: str = resolve_in_root(froot, name) || on(e) {
+        var source: vec[u8] = read_tracked(v, name) || on(e) {
             return stdlib::ret_err("cannot import '" + name + "' from " + site + ": " + e);
         };
-        if (.is_dir(resolved)) {
-            return stdlib::ret_err("cannot import '" + name + "' from " + site + ": Is a directory");
-        };
-        var ifh: int = std::fs::open_read(resolved);
-        if (ifh < 0) {
-            return stdlib::ret_err("cannot import '" + name + "' from " + site + ": " + std::os::error());
-        };
-        std::fs::close(ifh);
-        var source: vec[u8] = .read_bytes(resolved);
-        if (std::os::failed()) {
-            return stdlib::ret_err("cannot import '" + name + "' from " + site + ": " + std::os::error());
-        };
-        v.func_files.insert(name, content_hash_bytes([bor]source));
 
         if (std::strn::ends_with(name, ".json") or std::strn::ends_with(name, ".toml")) {
             if (.len(source) > 0 and .utf8_prefix_len(source) != .len(source)) {
@@ -705,11 +783,7 @@ pro dispatch_func_cb(
         };
         var env_tid: int = environment_over(v, scope_tid);
         var cid: int = compiler::load_chunk(v, [bor]source, "=" + name, "t", value::Value::Table(env_tid)) || on(err) {
-            var[mut] emsg: str = err.msg;
-            if (err.line > 0 and std::strn::find(emsg, "line ") != 0) {
-                emsg = "line " + std::fmt::int_to_str(err.line) + ": " + emsg;
-            };
-            return stdlib::ret_err("cannot import '" + name + "' from " + site + ": " + emsg);
+            return stdlib::ret_err("cannot import '" + name + "' from " + site + ": " + compile_message(name, [bor]err));
         };
         v.func_import_active.push(name);
         v.func_import_stack.push(name);
@@ -743,6 +817,11 @@ pro dispatch_func_cb(
             is(value::Value::Str(sid)) { pname = value::bytes_to_str_lossy([bor]v.strings[sid].bytes); }
             * { }
         };
+        var limit: int = v.func_host_limits.max_declarations;
+        if (limit >= 0 and .len(v.func_declarations) >= limit) {
+            return stdlib::ret_err("recorded declarations exceed maximum limit of " + std::fmt::int_to_str(limit));
+        };
+        var site: opt[heap::SourceSite] = nearest_site([bor]v, tid, false);
         var[mut] args: vec[value::Value] = {};
         var[mut] i: int = 0;
         while (i < argc) {
@@ -751,7 +830,7 @@ pro dispatch_func_cb(
             args.push(a);
             i = i + 1;
         };
-        var decl: heap::RecordedDecl = { name = pname, args = [mov]args };
+        var decl: heap::RecordedDecl = { name = pname, args = [mov]args, site = site };
         v.func_declarations.push([mov]decl);
         return stdlib::ret_none();
     };
@@ -862,6 +941,10 @@ pro[exp] new_functional_vm(): heap::Vm / str = {
     var u5: vec[value::Value] = {}; set_func_cb([mut, bor]v, nat_tid, "captures", FUNC_NATIVE_CAPTURES, [mov]u5);
     var u6: vec[value::Value] = {}; set_func_cb([mut, bor]v, nat_tid, "imported", FUNC_NATIVE_IMPORTED, [mov]u6);
     var u7: vec[value::Value] = {}; set_func_cb([mut, bor]v, nat_tid, "caller", FUNC_NATIVE_CALLER, [mov]u7);
+    var u8n: vec[value::Value] = {}; set_func_cb([mut, bor]v, nat_tid, "empty_list", FUNC_NATIVE_EMPTY_LIST, [mov]u8n);
+    var u9n: vec[value::Value] = {}; set_func_cb([mut, bor]v, nat_tid, "empty_map", FUNC_NATIVE_EMPTY_MAP, [mov]u9n);
+    var u10n: vec[value::Value] = {}; set_func_cb([mut, bor]v, nat_tid, "is_marked_list", FUNC_NATIVE_IS_LIST, [mov]u10n);
+    var u11n: vec[value::Value] = {}; set_func_cb([mut, bor]v, nat_tid, "is_marked_map", FUNC_NATIVE_IS_MAP, [mov]u11n);
 
     // Compile and evaluate embedded lib.lua, install as global `lib`, then freeze globals & string_mt.
     var lib_src: vec[u8] = .str_bytes(functional_lib_lua());
@@ -1023,7 +1106,7 @@ pro declarations_to_data(v[bor]: heap::Vm): DataStore / DataErr = {
             var[mut] sfail: bol = false;
             var[mut] serr: DataErr = make_data_err("", "");
             var empty_sub: DataStore = new_data_store();
-            var sub_ds: DataStore = data_from_value(v, [bor]av) || on(e) {
+            var sub_ds: DataStore = data_from_value_with_limits(v, [bor]av, v.func_data_limits) || on(e) {
                 sfail = true;
                 var p: str = "declaration " + std::fmt::int_to_str(i + 1) + " (" + dname + ") argument " + std::fmt::int_to_str(j + 1) + e.path;
                 serr = make_data_err(p, e.message);
@@ -1103,6 +1186,53 @@ fun cache_entry_path(cache_dir: str, key: str): str = {
     return std::path::join(cache_dir, key + ".luna");
 };
 
+pro sites_to_data(ds[mut, bor]: DataStore, sites[bor]: vec[opt[heap::SourceSite]]): int / DataErr = {
+    var[mut] items: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < .len(sites)) {
+        when(sites[i]) {
+            on(site) {
+                var[mut] fields: vec[DataPair] = {
+                    { key = data_add_str(ds, "file"), val = data_add_str(ds, site.file) },
+                    { key = data_add_str(ds, "line"), val = data_add_int(ds, site.line) },
+                };
+                if (site.column > 0) {
+                    fields.push({ key = data_add_str(ds, "column"), val = data_add_int(ds, site.column) });
+                };
+                items.push(data_add_map(ds, [mov]fields, "") || report);
+            }
+            * { items.push(data_add_nil(ds)); }
+        };
+        i = i + 1;
+    };
+    return data_add_list(ds, [mov]items);
+};
+
+// Sites of a cache entry: none when the field is absent, an error when an item is malformed.
+fun sites_from_data(ds[bor]: DataStore, root: int): vec[opt[heap::SourceSite]] / str = {
+    var[mut] out: vec[opt[heap::SourceSite]] = {};
+    var list_nid: int = data_get_field(ds, root, "declaration_locations");
+    if (list_nid < 0 or ds.nodes[list_nid].kind != DATA_LIST) { return out; };
+    var[mut] i: int = 0;
+    while (i < .len(ds.nodes[list_nid].items)) {
+        var nid: int = ds.nodes[list_nid].items[i];
+        if (ds.nodes[nid].kind == DATA_NIL) {
+            out.push(nil);
+        } else {
+            var file_nid: int = data_get_field(ds, nid, "file");
+            var line_nid: int = data_get_field(ds, nid, "line");
+            if (file_nid < 0 or line_nid < 0 or ds.nodes[line_nid].kind != DATA_INT) { report "bad location"; };
+            var[mut] site: heap::SourceSite = { file = "", line = ds.nodes[line_nid].int_val, column = 0 };
+            when(data_as_utf8(ds, file_nid)) { on(s) { site.file = s; } * { report "bad location"; } };
+            var column_nid: int = data_get_field(ds, nid, "column");
+            if (column_nid >= 0 and ds.nodes[column_nid].kind == DATA_INT) { site.column = ds.nodes[column_nid].int_val; };
+            out.push(site);
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
 pro try_load_cache(cache_dir: str, key: str, root_dir: str): opt[Evaluated] = {
     var cpath: str = cache_entry_path(cache_dir, key);
     if (not .file_exists(cpath)) { return nil; };
@@ -1133,7 +1263,7 @@ pro try_load_cache(cache_dir: str, key: str, root_dir: str): opt[Evaluated] = {
         if (std::strn::ends_with(nm, "/")) {
             var dnm: str = .str_sub(nm, 0, .len(nm) - 1);
             var[mut] lfail: bol = false;
-            var lds: DataStore = read_dir_listing(root_dir, dnm) || on(_e) {
+            var lds: DataStore = read_dir_listing(root_dir, dnm, -1) || on(_e) {
                 lfail = true;
                 new_data_store()
             };
@@ -1189,9 +1319,12 @@ pro try_load_cache(cache_dir: str, key: str, root_dir: str): opt[Evaluated] = {
     var[mut] decl_ds: DataStore = new_data_store();
     decl_ds.root = data_clone_into([mut, bor]decl_ds, [bor]entry, decl_nid);
 
+    var sites: vec[opt[heap::SourceSite]] = sites_from_data([bor]entry, ent_r) || on(_e) { return nil; };
+
     var ev: Evaluated = {
         value = [mov]val_ds,
         declarations = [mov]decl_ds,
+        declaration_locations = [mov]sites,
         files = [mov]files_out,
         input_hash = ih_s,
         output_hash = oh_s,
@@ -1205,6 +1338,8 @@ pro store_cache(cache_dir: str, key: str, imports[bor]: vec[FileHashEntry], ev[b
     var k_decl: int = data_add_str([mut, bor]ds, "declarations");
     var ev_dr: int = ev.declarations.root;
     var v_decl: int = data_clone_into([mut, bor]ds, [bor]ev.declarations, ev_dr);
+    var k_sites: int = data_add_str([mut, bor]ds, "declaration_locations");
+    var v_sites: int = sites_to_data([mut, bor]ds, [bor]ev.declaration_locations) || on(_e) { return; };
     var k_files: int = data_add_str([mut, bor]ds, "files");
     var v_files: int = add_file_hashes_map([mut, bor]ds, [bor]ev.files) || on(_e) { return; };
     var k_imp: int = data_add_str([mut, bor]ds, "imports");
@@ -1223,6 +1358,7 @@ pro store_cache(cache_dir: str, key: str, imports[bor]: vec[FileHashEntry], ev[b
     var p4: DataPair = { key = k_ih, val = v_ih }; mp.push([mov]p4);
     var p5: DataPair = { key = k_oh, val = v_oh }; mp.push([mov]p5);
     var p6: DataPair = { key = k_val, val = v_val }; mp.push([mov]p6);
+    var p7: DataPair = { key = k_sites, val = v_sites }; mp.push([mov]p7);
     var root: int = data_add_map([mut, bor]ds, [mov]mp, "") || on(_e) { return; };
     var bytes: vec[u8] = data_canonical([bor]ds, root);
     if (.make_dir(cache_dir) != 0) { return; };
@@ -1233,6 +1369,78 @@ pro store_cache(cache_dir: str, key: str, imports[bor]: vec[FileHashEntry], ev[b
         var _rm: int = .remove_file(tmp);
     };
     return;
+};
+
+// `name:line[:column]: message` for a chunk that did not compile.
+fun compile_message(name: str, err[bor]: value::LuaErr): str = {
+    if (err.line <= 0) { return name + ": " + err.msg; };
+    var site: heap::SourceSite = { file = name, line = err.line, column = err.column };
+    return format_site([bor]site) + ": " + err.msg;
+};
+
+// The offending source line, with a caret under the column when it is known.
+fun source_snippet(source[bor]: vec[u8], line: int, column: int): str = {
+    if (.len(source) > 0 and .utf8_prefix_len(source) != .len(source)) { return ""; };
+    var lines: vec[str] = text_lines(.str_from_bytes(source));
+    if (line < 1 or line > .len(lines)) { return ""; };
+    var text: str = lines[line - 1];
+    var num: str = std::fmt::int_to_str(line);
+    var out: str = "\n  " + num + " | " + text;
+    if (column <= 0) { return out; };
+    var pad: str = std::strn::repeat(" ", .len(num));
+    var spaces: str = std::strn::repeat(" ", .min(column - 1, .len(text)));
+    return out + "\n  " + pad + " | " + spaces + "^";
+};
+
+fun parse_count(text: str): int = {
+    var n: int = .len(text);
+    if (n == 0 or n > 18) { return -1; };
+    var[mut] total: int = 0;
+    var[mut] i: int = 0;
+    while (i < n) {
+        var c: int = std::strn::byte_at(text, i);
+        if (c < 48 or c > 57) { return -1; };
+        total = total * 10 + (c - 48);
+        i = i + 1;
+    };
+    return total;
+};
+
+// Parse `file:line[:column]` from the parts of a text split on ':'.
+fun site_from_parts(parts[bor]: vec[str]): opt[heap::SourceSite] = {
+    if (.len(parts) < 2) { return nil; };
+    var line: int = parse_count(parts[1]);
+    if (line < 0) { return nil; };
+    var[mut] site: heap::SourceSite = { file = parts[0], line = line, column = 0 };
+    if (.len(parts) > 2) { site.column = .max(parse_count(parts[2]), 0); };
+    return site;
+};
+
+fun site_after_import(text: str): opt[heap::SourceSite] = {
+    var marker: str = "imported from ";
+    var found: int = std::strn::find(text, marker);
+    if (found < 0) { return nil; };
+    var start: int = found + .len(marker);
+    var parts: vec[str] = std::strn::split(.str_sub(text, start, .len(text) - start), ":");
+    return site_from_parts([bor]parts);
+};
+
+// Split an evaluation error into its location and the import sites below it.
+fun[exp] eval_diagnostic(message: str): Diagnostic = {
+    var[mut] out: Diagnostic = { message = message, location = nil, trace = {} };
+    var lines: vec[str] = text_lines(message);
+    if (.len(lines) == 0) { return out; };
+    var parts: vec[str] = std::strn::split(lines[0], ":");
+    if (.len(parts) > 2 and .len(parts[0]) > 0 and not std::strn::starts_with(parts[0], " ")) {
+        out.location = site_from_parts([bor]parts);
+    };
+    when(out.location) { on(_) {} * { out.location = site_after_import(lines[0]); } };
+    var[mut] i: int = 1;
+    while (i < .len(lines)) {
+        when(site_after_import(lines[i])) { on(site) { out.trace.push(site); } * {} };
+        i = i + 1;
+    };
+    return out;
 };
 
 // Evaluate a configuration file end to end in a pure functional VM.
@@ -1259,34 +1467,16 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
     };
     if (.len(name) == 0) { name = "config"; };
 
-    if (.is_dir(canon_file)) {
-        report canon_file + ": Is a directory";
-    };
-    var efh: int = std::fs::open_read(canon_file);
-    if (efh < 0) {
-        report canon_file + ": " + std::os::error();
-    };
-    std::fs::close(efh);
-    var source: vec[u8] = .read_bytes(canon_file);
-    if (std::os::failed()) {
-        report canon_file + ": " + std::os::error();
+    var source: vec[u8] = read_bounded(canon_file, opts.host_limits.max_file_bytes) || on(e) {
+        report canon_file + ": " + e;
     };
     var source_hash: str = content_hash_bytes([bor]source);
 
     var[mut] schema_source: vec[u8] = {};
     var[mut] schema_hash: str = "";
     if (opts.has_schema) {
-        var sfh: int = std::fs::open_read(opts.schema_path);
-        if (sfh < 0) {
-            report opts.schema_path + ": " + std::os::error();
-        };
-        std::fs::close(sfh);
-        if (.is_dir(opts.schema_path)) {
-            report opts.schema_path + ": Is a directory";
-        };
-        schema_source = .read_bytes(opts.schema_path);
-        if (std::os::failed()) {
-            report opts.schema_path + ": " + std::os::error();
+        schema_source = read_bounded(opts.schema_path, opts.host_limits.max_file_bytes) || on(e) {
+            report opts.schema_path + ": " + e;
         };
         schema_hash = content_hash_bytes([bor]schema_source);
     };
@@ -1327,6 +1517,10 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
 
     var[mut] v: heap::Vm = new_functional_vm() || report;
     v.func_root = root_dir;
+    var data_limits: heap::DataLimits = opts.data_limits;
+    v.func_data_limits = data_limits;
+    v.func_host_limits = opts.host_limits;
+    v.func_read_bytes = .len(source);
     v.fuel_enabled = true;
     v.fuel_limit = opts.fuel;
     v.fuel_remaining = opts.fuel;
@@ -1340,7 +1534,7 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
 
     // Build shared scope: inputs, read_file, read_dir, optional API, import, __index = _G.
     var scope_tid: int = heap::table_new([mut, bor]v, 0, 8);
-    var inputs_val: value::Value = data_to_value([mut, bor]v, [bor]opts.inputs, inp_r) || on(e) {
+    var inputs_val: value::Value = data_to_value_with_limits([mut, bor]v, [bor]opts.inputs, inp_r, data_limits) || on(e) {
         report format_data_err([bor]e);
     };
     heap::deep_freeze([mut, bor]v, inputs_val);
@@ -1370,11 +1564,7 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
 
     var root_env: int = environment_over([mut, bor]v, scope_tid);
     var root_cid: int = compiler::load_chunk([mut, bor]v, [bor]source, "=" + name, "t", value::Value::Table(root_env)) || on(err) {
-        var[mut] emsg: str = err.msg;
-        if (err.line > 0 and std::strn::find(emsg, "line ") != 0) {
-            emsg = "line " + std::fmt::int_to_str(err.line) + ": " + emsg;
-        };
-        report emsg;
+        report compile_message(name, [bor]err) + source_snippet([bor]source, err.line, err.column);
     };
     var empty_args: vec[value::Value] = {};
     var[mut] failed: bol = false;
@@ -1414,11 +1604,7 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
         var sch_env: int = environment_over([mut, bor]v, scope_tid);
         var sch_chunk: str = "=schema:" + opts.schema_path;
         var sch_cid: int = compiler::load_chunk([mut, bor]v, [bor]schema_source, sch_chunk, "t", value::Value::Table(sch_env)) || on(err) {
-            var[mut] emsg: str = err.msg;
-            if (err.line > 0 and std::strn::find(emsg, "line ") != 0) {
-                emsg = "line " + std::fmt::int_to_str(err.line) + ": " + emsg;
-            };
-            report emsg;
+            report compile_message("schema:" + opts.schema_path, [bor]err) + source_snippet([bor]schema_source, err.line, err.column);
         };
         var sres: vec[value::Value] = vm::run_closure([mut, bor]v, sch_cid, [bor]empty_args, dispatch_functional) || on(err) {
             failed = true;
@@ -1445,7 +1631,7 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
     var[mut] vfail: bol = false;
     var[mut] verr: str = "";
     var empty_vds: DataStore = new_data_store();
-    var val_ds: DataStore = data_from_value([bor]v, [bor]result_val) || on(e) {
+    var val_ds: DataStore = data_from_value_with_limits([bor]v, [bor]result_val, opts.data_limits) || on(e) {
         vfail = true;
         verr = "value" + e.path + ": " + e.message;
         empty_vds
@@ -1475,7 +1661,15 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
     var oroot: int = data_add_map([mut, bor]ods, [mov]opairs, "") || on(e) {
         report format_data_err([bor]e);
     };
-    var ocanon: vec[u8] = data_canonical([bor]ods, oroot);
+    var ocanon: vec[u8] = data_canonical_with_limits([bor]ods, oroot, opts.data_limits) || on(e) {
+        report format_data_err([bor]e);
+    };
+    var[mut] sites: vec[opt[heap::SourceSite]] = {};
+    var[mut] di: int = 0;
+    while (di < .len(v.func_declarations)) {
+        sites.push(v.func_declarations[di].site);
+        di = di + 1;
+    };
     var output_hash: str = content_hash_bytes([bor]ocanon);
 
     // Collect tracked imports and full files map.
@@ -1512,6 +1706,7 @@ pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
     var ev: Evaluated = {
         value = [mov]val_ds,
         declarations = [mov]decl_ds,
+        declaration_locations = [mov]sites,
         files = [mov]files_vec,
         input_hash = input_hash,
         output_hash = output_hash,

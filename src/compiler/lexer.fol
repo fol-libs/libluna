@@ -70,6 +70,7 @@ con[exp] TOK_DOTS: int = 72;
 typ[exp] Token: rec = {
     kind: int,
     line: int,
+    column: int,
     int_val: int,
     flt_val: flt,
     text: str,
@@ -77,7 +78,7 @@ typ[exp] Token: rec = {
 };
 
 fun make_tok(kind: int, line: int): Token = {
-    return { kind = kind, line = line, int_val = 0, flt_val = 0.0, text = "", bytes = {} };
+    return { kind = kind, line = line, column = 0, int_val = 0, flt_val = 0.0, text = "", bytes = {} };
 };
 
 fun is_ident_start(b: int): bol = {
@@ -155,7 +156,17 @@ pro[exp] encode_lua_utf8(dst[mut, bor]: vec[u8], cp: int): int / str = {
 typ LexState: rec = {
     pos: int,
     line: int,
+    line_start: int,
     chunk: str,
+};
+
+// 1-based byte column of the current position on the current line.
+fun lex_column(st[bor]: LexState): int = {
+    return st.pos - st.line_start + 1;
+};
+
+fun lex_err(st[bor]: LexState, msg: str, is_eof: bol): value::LuaErr = {
+    return value::make_err_syntax_at(st.chunk, st.line, lex_column(st), msg, is_eof);
 };
 
 // Advance past a single newline sequence (\n, \r, \r\n, \n\r).
@@ -170,6 +181,7 @@ pro lex_newline(src[bor]: vec[u8], st[mut, bor]: LexState): non = {
         };
     };
     st.line = st.line + 1;
+    st.line_start = st.pos;
     return;
 };
 
@@ -190,7 +202,6 @@ fun check_long_bracket(src[bor]: vec[u8], start: int, bracket: int): int = {
 };
 
 pro read_long_string(src[bor]: vec[u8], st[mut, bor]: LexState, eqs: int, is_comment: bol): vec[u8] / value::LuaErr = {
-    var start_line: int = st.line;
     var n: int = .len(src);
     st.pos = st.pos + eqs + 2;
     if (st.pos < n) {
@@ -218,13 +229,12 @@ pro read_long_string(src[bor]: vec[u8], st[mut, bor]: LexState, eqs: int, is_com
         };
     };
     if (is_comment) {
-        report value::make_err_syntax(st.chunk, start_line, "unfinished long comment", true);
+        report lex_err([bor]st, "unfinished long comment", true);
     };
-    report value::make_err_syntax(st.chunk, start_line, "unfinished long string", true);
+    report lex_err([bor]st, "unfinished long string", true);
 };
 
 pro read_short_string(src[bor]: vec[u8], st[mut, bor]: LexState, delim: int): vec[u8] / value::LuaErr = {
-    var start_line: int = st.line;
     var n: int = .len(src);
     st.pos = st.pos + 1;
     var[mut] out: vec[u8] = {};
@@ -235,12 +245,12 @@ pro read_short_string(src[bor]: vec[u8], st[mut, bor]: LexState, delim: int): ve
             return out;
         };
         if (c == 10 or c == 13) {
-            report value::make_err_syntax(st.chunk, st.line, "unfinished string", false);
+            report lex_err([bor]st, "unfinished string", false);
         };
         if (c == 92) {
             st.pos = st.pos + 1;
             if (st.pos >= n) {
-                report value::make_err_syntax(st.chunk, start_line, "unfinished string", true);
+                report lex_err([bor]st, "unfinished string", true);
             };
             var esc: int = value::u8_to_int(src[st.pos]);
             if (esc == 97) { out.push(7); st.pos = st.pos + 1; }
@@ -272,12 +282,12 @@ pro read_short_string(src[bor]: vec[u8], st[mut, bor]: LexState, delim: int): ve
             } else if (esc == 120) {
                 // \xHH
                 if (st.pos + 2 >= n) {
-                    report value::make_err_syntax(st.chunk, st.line, "hexadecimal digit expected", false);
+                    report lex_err([bor]st, "hexadecimal digit expected", false);
                 };
                 var h1: int = value::hex_digit_val(value::u8_to_int(src[st.pos + 1]));
                 var h2: int = value::hex_digit_val(value::u8_to_int(src[st.pos + 2]));
                 if (h1 < 0 or h2 < 0) {
-                    report value::make_err_syntax(st.chunk, st.line, "hexadecimal digit expected", false);
+                    report lex_err([bor]st, "hexadecimal digit expected", false);
                 };
                 out.push(value::to_u8(h1 * 16 + h2));
                 st.pos = st.pos + 3;
@@ -285,29 +295,28 @@ pro read_short_string(src[bor]: vec[u8], st[mut, bor]: LexState, delim: int): ve
                 // \u{XXXX}
                 st.pos = st.pos + 1;
                 if (st.pos >= n or value::u8_to_int(src[st.pos]) != 123) {
-                    report value::make_err_syntax(st.chunk, st.line, "missing '{' in \\u escape", false);
+                    report lex_err([bor]st, "missing '{' in \\u escape", false);
                 };
                 st.pos = st.pos + 1;
                 var[mut] cp: int = 0;
+                var[mut] too_large: bol = false;
                 var[mut] digits: int = 0;
                 while (st.pos < n and value::u8_to_int(src[st.pos]) != 125) {
                     var hd: int = value::hex_digit_val(value::u8_to_int(src[st.pos]));
                     if (hd < 0) {
-                        report value::make_err_syntax(st.chunk, st.line, "hexadecimal digit expected in \\u escape", false);
+                        report lex_err([bor]st, "hexadecimal digit expected in \\u escape", false);
                     };
-                    if (cp > 134217727) {
-                        report value::make_err_syntax(st.chunk, st.line, "UTF-8 value too large", false);
-                    };
-                    cp = cp * 16 + hd;
+                    if (cp > 134217727) { too_large = true; } else { cp = cp * 16 + hd; };
                     digits = digits + 1;
                     st.pos = st.pos + 1;
                 };
                 if (digits == 0 or st.pos >= n or value::u8_to_int(src[st.pos]) != 125) {
-                    report value::make_err_syntax(st.chunk, st.line, "missing '}' in \\u escape", false);
+                    report lex_err([bor]st, "missing '}' in \\u escape", false);
                 };
                 st.pos = st.pos + 1;
+                if (too_large) { report lex_err([bor]st, "UTF-8 value too large", false); };
                 var _: int = encode_lua_utf8([mut, bor]out, cp) || on(emsg) {
-                    report value::make_err_syntax(st.chunk, st.line, emsg, false);
+                    report lex_err([bor]st, emsg, false);
                 };
             } else if (value::is_ascii_digit(esc)) {
                 var[mut] dec: int = esc - 48;
@@ -319,18 +328,18 @@ pro read_short_string(src[bor]: vec[u8], st[mut, bor]: LexState, delim: int): ve
                     cnt = cnt + 1;
                 };
                 if (dec > 255) {
-                    report value::make_err_syntax(st.chunk, st.line, "decimal escape too large", false);
+                    report lex_err([bor]st, "decimal escape too large", false);
                 };
                 out.push(value::to_u8(dec));
             } else {
-                report value::make_err_syntax(st.chunk, st.line, "invalid escape sequence", false);
+                report lex_err([bor]st, "invalid escape sequence", false);
             };
         } else {
             out.push(src[st.pos]);
             st.pos = st.pos + 1;
         };
     };
-    report value::make_err_syntax(st.chunk, start_line, "unfinished string", true);
+    report lex_err([bor]st, "unfinished string", true);
 };
 
 pro read_number(src[bor]: vec[u8], st[mut, bor]: LexState): Token / value::LuaErr = {
@@ -375,12 +384,12 @@ pro read_number(src[bor]: vec[u8], st[mut, bor]: LexState): Token / value::LuaEr
                     return tok;
                 }
                 * {
-                    report value::make_err_syntax(st.chunk, line, "malformed number", false);
+                    report lex_err([bor]st, "malformed number", false);
                 }
             };
         }
         * {
-            report value::make_err_syntax(st.chunk, line, "malformed number", false);
+            report lex_err([bor]st, "malformed number", false);
         }
     };
 };
@@ -388,7 +397,7 @@ pro read_number(src[bor]: vec[u8], st[mut, bor]: LexState): Token / value::LuaEr
 // Tokenize a complete Lua 5.4 source buffer into a flat token vector ending with TOK_EOF.
 pro[exp] tokenize(src[bor]: vec[u8], chunk: str): vec[Token] / value::LuaErr = {
     var n: int = .len(src);
-    var[mut] st: LexState = { pos = 0, line = 1, chunk = chunk };
+    var[mut] st: LexState = { pos = 0, line = 1, line_start = 0, chunk = chunk };
     var[mut] out: vec[Token] = {};
 
     // Skip optional UTF-8 BOM.
@@ -409,6 +418,8 @@ pro[exp] tokenize(src[bor]: vec[u8], chunk: str): vec[Token] / value::LuaErr = {
 
     while (st.pos < n) {
         var c: int = value::u8_to_int(src[st.pos]);
+        var tok_i: int = .len(out);
+        var tok_col: int = lex_column([bor]st);
         if (c == 10 or c == 13) {
             lex_newline(src, [mut, bor]st);
         } else if (value::is_ascii_space(c)) {
@@ -441,7 +452,7 @@ pro[exp] tokenize(src[bor]: vec[u8], chunk: str): vec[Token] / value::LuaErr = {
                 tok.bytes = [mov]sbytes;
                 out.push([mov]tok);
             } else if (st.pos + 1 < n and value::u8_to_int(src[st.pos + 1]) == 61) {
-                report value::make_err_syntax(st.chunk, st.line, "invalid long string delimiter", false);
+                report lex_err([bor]st, "invalid long string delimiter", false);
             } else {
                 out.push(make_tok(TOK_LBRACKET, st.line));
                 st.pos = st.pos + 1;
@@ -515,11 +526,14 @@ pro[exp] tokenize(src[bor]: vec[u8], chunk: str): vec[Token] / value::LuaErr = {
                     st.pos = st.pos + 1;
                 };
             } else {
-                report value::make_err_syntax(st.chunk, line, "unexpected symbol", false);
+                report lex_err([bor]st, "unexpected symbol", false);
             };
         };
+        if (.len(out) > tok_i) { out[tok_i].column = tok_col; };
     };
 
-    out.push(make_tok(TOK_EOF, st.line));
+    var[mut] eof_tok: Token = make_tok(TOK_EOF, st.line);
+    eof_tok.column = lex_column([bor]st);
+    out.push([mov]eof_tok);
     return out;
 };

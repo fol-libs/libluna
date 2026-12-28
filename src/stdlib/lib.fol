@@ -14,6 +14,7 @@ con[exp] NK_OS: int = 8;
 con[exp] NK_PACKAGE: int = 9;
 con[exp] NK_DEBUG: int = 10;
 con[exp] NK_FUNC: int = 11;
+con[exp] NK_EVENT: int = 12;
 
 typ Utf8Decode: rec = {
     ok: bol,
@@ -178,6 +179,12 @@ pro[exp] try_load_package(v[mut, bor]: heap::Vm): int / str = {
     return 0;
 };
 
+pro[exp] try_load_package_with(v[mut, bor]: heap::Vm, cfg: heap::PackageConfig): int / str = {
+    if (v.functional) { report "the package library cannot be loaded into a functional state"; };
+    load_package_with(v, cfg);
+    return 0;
+};
+
 // Install full libraries: core + io, os, package, debug.
 pro[exp] load_full(v[mut, bor]: heap::Vm): non = {
     if (v.functional) { return; };
@@ -212,6 +219,7 @@ pro[exp] dispatch_stdlib(
         case(NK_OS) { return call_os(v, tid, tag, base, argc, ret_dest); }
         case(NK_PACKAGE) { return call_package(v, tid, native_id, tag, base, argc, ret_dest, exp_ret); }
         case(NK_DEBUG) { return call_debug(v, tid, tag, base, argc, ret_dest); }
+        case(NK_EVENT) { return call_event(v, tid, tag, base, argc, ret_dest); }
         * { return ret_err("unknown native callback kind"); }
     };
 };

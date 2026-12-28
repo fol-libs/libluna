@@ -283,6 +283,7 @@ pro call_coroutine(
                     v.threads[tid].frames.push([mov]rfr);
                     v.threads[tid].status = heap::THREAD_NORMAL;
 
+                    heap::release_loading(v, co, 0);
                     v.threads[co].frames.clear();
                     v.threads[co].status = heap::THREAD_RUNNING;
                     v.threads[co].caller_thread = tid;
@@ -303,6 +304,7 @@ pro call_coroutine(
                     v.threads[co].frames.push([mov]cfr);
                     return vm::NativeOutcome::SwitchedThread(co);
                 };
+                heap::release_loading(v, co, 0);
                 v.threads[co].frames.clear();
                 v.threads[co].stack.clear();
                 if (had_err) {
@@ -324,6 +326,7 @@ pro call_coroutine(
                 v.threads[tid].frames.push([mov]rfr);
                 v.threads[tid].status = heap::THREAD_NORMAL;
 
+                heap::release_loading(v, co, 0);
                 v.threads[co].frames.clear();
                 v.threads[co].status = heap::THREAD_RUNNING;
                 v.threads[co].caller_thread = tid;
@@ -338,6 +341,7 @@ pro call_coroutine(
                 v.threads[co].frames.push([mov]cfr);
                 return vm::NativeOutcome::SwitchedThread(co);
             };
+            heap::release_loading(v, co, 0);
             v.threads[co].frames.clear();
             v.threads[co].stack.clear();
             v.threads[co].status = heap::THREAD_DEAD;

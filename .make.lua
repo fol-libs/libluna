@@ -1,8 +1,8 @@
--- luna build recipes for oslo make.
+-- libluna build recipes for oslo make.
 
 local make = oslo.make
 
-local NAME = "luna"
+local NAME = "libluna"
 local VERSION = (function()
   local tag = oslo.run{ "git", "describe", "--tags", "--abbrev=0", capture = true }
   if tag.ok then
@@ -127,7 +127,7 @@ end
 
 make.recipe{
   name = "configs",
-  desc = "install config/ into $XDG_CONFIG_HOME/luna",
+  desc = "install config/ into $XDG_CONFIG_HOME/libluna",
   params = { { "--dest", desc = "somewhere other than the config directory" } },
   run = function(a)
     local top = project_root()

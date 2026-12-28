@@ -5,6 +5,17 @@ con PKG_SEARCHPATH: int = 2;
 con PKG_SEARCH_PRELOAD: int = 3;
 con PKG_SEARCH_LUA: int = 4;
 con PKG_REQUIRE_FINISH: int = 5;
+con PKG_SEARCH_LOADER: int = 6;
+con PKG_SEARCH_ROOTS: int = 7;
+
+// Install `require`; upvalues are the package table, the loading set and the pinned searchers or nil.
+pro install_require(v[mut, bor]: heap::Vm, pt: int, pinned: value::Value): non = {
+    var loading: int = heap::table_new(v, 0, 0);
+    var g: int = v.globals_table;
+    var nid: int = heap::register_native(v, g, "require", NK_PACKAGE, PKG_REQUIRE);
+    v.callbacks[nid].upvalues = { value::Value::Table(pt), value::Value::Table(loading), pinned };
+    return;
+};
 
 pro[exp] load_package(v[mut, bor]: heap::Vm): non = {
     var pt: int = heap::table_new(v, 0, 10);
@@ -45,8 +56,157 @@ pro[exp] load_package(v[mut, bor]: heap::Vm): non = {
     heap::set_field_str(v, reg, "_LOADED", value::Value::Table(loaded));
     heap::set_field_str(v, reg, "_PRELOAD", value::Value::Table(preload));
     heap::set_global_str(v, "package", value::Value::Table(pt));
-    heap::register_native(v, g, "require", NK_PACKAGE, PKG_REQUIRE);
+    install_require(v, pt, value::Value::Nil);
     return;
+};
+
+pro pkg_add_searcher(v[mut, bor]: heap::Vm, searchers: int, slot: int, pt: int, tag: int, name: str): int = {
+    var nid: int = heap::native_new(v, NK_PACKAGE, tag, name, {});
+    v.callbacks[nid].upvalues = { value::Value::Table(pt) };
+    if (check(heap::table_raw_set(v, searchers, value::Value::Int(slot), value::Value::Native(nid)))) {};
+    return slot + 1;
+};
+
+// Install `package` and `require` confined to what `cfg` allows.
+pro[exp] load_package_with(v[mut, bor]: heap::Vm, cfg: heap::PackageConfig): non = {
+    var pt: int = heap::table_new(v, 0, 10);
+    var loaded: int = heap::table_new(v, 0, 16);
+    var preload: int = heap::table_new(v, 0, 8);
+    var searchers: int = heap::table_new(v, 3, 0);
+    var[mut] roots: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(cfg.roots)) {
+        var root: str = std::fs::resolve(cfg.roots[i]);
+        if (.len(root) > 0) { roots.push(root); };
+        i = i + 1;
+    };
+
+    var cfg_sid: int = heap::intern_str(v, "/\n;\n?\n!\n-\n");
+    var path_sid: int = heap::intern_str(v, std::strn::join(cfg.path_templates, ";"));
+    heap::set_field_str(v, pt, "config", value::Value::Str(cfg_sid));
+    heap::set_field_str(v, pt, "path", value::Value::Str(path_sid));
+    heap::set_field_str(v, pt, "loaded", value::Value::Table(loaded));
+    heap::set_field_str(v, pt, "preload", value::Value::Table(preload));
+    heap::set_field_str(v, pt, "searchers", value::Value::Table(searchers));
+    var[mut] slot: int = pkg_add_searcher(v, searchers, 1, pt, PKG_SEARCH_PRELOAD, "searcher_preload");
+    if (cfg.has_loader) {
+        slot = pkg_add_searcher(v, searchers, slot, pt, PKG_SEARCH_LOADER, "searcher_loader");
+    };
+    if (.len(roots) > 0) {
+        slot = pkg_add_searcher(v, searchers, slot, pt, PKG_SEARCH_ROOTS, "searcher_roots");
+    };
+    if (cfg.allow_searchpath) {
+        heap::register_native(v, pt, "searchpath", NK_PACKAGE, PKG_SEARCHPATH);
+    };
+
+    v.package_config = cfg;
+    v.package_config.roots = [mov]roots;
+    var[mut] pinned: value::Value = value::Value::Nil;
+    if (cfg.freeze_searchers) {
+        v.tables[searchers].readonly = true;
+        pinned = value::Value::Table(searchers);
+    };
+    heap::set_global_str(v, "package", value::Value::Table(pt));
+    install_require(v, pt, pinned);
+    return;
+};
+
+// The `package` table a native was installed with, or the global one.
+fun pkg_table_of(v[bor]: heap::Vm, native_id: int): int = {
+    var[mut] pv: value::Value = value::Value::Nil;
+    if (.len(v.callbacks[native_id].upvalues) > 0) {
+        pv = v.callbacks[native_id].upvalues[0];
+    } else {
+        pv = heap::table_raw_get_cstr(v, v.globals_table, "package");
+    };
+    when([bor]pv) { is(value::Value::Table(pt)) { return pt; } * {} };
+    return -1;
+};
+
+fun pkg_name_is_valid(name: str): bol = {
+    if (std::strn::find(name, "/") >= 0 or std::strn::find(name, "\\") >= 0) { return false; };
+    var bytes: vec[u8] = .str_bytes(name);
+    var[mut] i: int = 0;
+    while (i < .len(bytes)) {
+        if (value::u8_to_int(bytes[i]) == 0) { return false; };
+        i = i + 1;
+    };
+    var parts: vec[str] = std::strn::split(name, ".");
+    i = 0;
+    while (i < .len(parts)) {
+        if (.len(parts[i]) == 0) { return false; };
+        i = i + 1;
+    };
+    return .len(bytes) > 0;
+};
+
+// Compile a confined module and return it with the `extra` value its loader receives.
+pro pkg_ret_module(v[mut, bor]: heap::Vm, tid: int, ret_dest: int, src[bor]: vec[u8], chunk: str, extra: str): vm::NativeOutcome = {
+    if (.len(src) > 0 and value::u8_to_int(src[0]) == 27 and not v.package_config.allow_binary) {
+        return ret_err("binary chunks are not allowed in restricted package mode");
+    };
+    var env: value::Value = value::Value::Table(v.globals_table);
+    var cid: int = compiler::load_chunk(v, src, chunk, "bt", env) || on(e) {
+        return vm::NativeOutcome::Raise(e);
+    };
+    var sid: int = heap::intern_str(v, extra);
+    return ret_two(v, tid, ret_dest, value::Value::Closure(cid), value::Value::Str(sid));
+};
+
+pro search_with_loader(v[mut, bor]: heap::Vm, tid: int, ret_dest: int, name: str): vm::NativeOutcome = {
+    var load_fn: {pro (name: str): heap::ModuleSource} = v.package_config.loader;
+    var got: heap::ModuleSource = load_fn(name);
+    if (not got.found) {
+        var rsid: int = heap::intern_str(v, got.reason);
+        return ret_one(v, tid, ret_dest, value::Value::Str(rsid));
+    };
+    var limit: int = v.package_config.max_module_bytes;
+    if (limit >= 0 and .len(got.source) > limit) {
+        return ret_err("module '" + name + "' exceeds maximum size of " + std::fmt::int_to_str(limit) + " bytes");
+    };
+    var bytes: vec[u8] = got.source;
+    return pkg_ret_module(v, tid, ret_dest, [bor]bytes, name, ":loader:");
+};
+
+pro search_in_roots(v[mut, bor]: heap::Vm, tid: int, native_id: int, ret_dest: int, name: str): vm::NativeOutcome = {
+    var[mut] templates: vec[str] = v.package_config.path_templates;
+    if (not v.package_config.freeze_path) {
+        var pt: int = pkg_table_of([bor]v, native_id);
+        var pv: value::Value = heap::table_raw_get_cstr([bor]v, pt, "path");
+        when([bor]pv) {
+            is(value::Value::Str(psid)) { templates = std::strn::split(heap::str_to_str([bor]v, psid), ";"); }
+            * { return ret_err("'package.path' must be a string"); }
+        };
+    };
+    var limit: int = v.package_config.max_module_bytes;
+    var as_path: str = pkg_replace_all(name, ".", "/");
+    var[mut] tried: str = "";
+    var[mut] ri: int = 0;
+    while (ri < .len(v.package_config.roots)) {
+        var root: str = v.package_config.roots[ri];
+        var[mut] ti: int = 0;
+        while (ti < .len(templates)) {
+            var relative: str = pkg_replace_all(templates[ti], "?", as_path);
+            var resolved: str = host::resolve_inside(root, relative);
+            if (.len(resolved) > 0) {
+                var got: host::FileRead = host::read_limited(resolved, limit);
+                if (got.over) {
+                    return ret_err("module exceeds maximum size of " + std::fmt::int_to_str(limit) + " bytes");
+                };
+                if (.len(got.error) > 0) { return ret_err(got.error); };
+                var bytes: vec[u8] = got.bytes;
+                return pkg_ret_module(v, tid, ret_dest, [bor]bytes, relative, relative);
+            };
+            if (.len(relative) > 0) {
+                if (.len(tried) > 0) { tried = tried + "\n\t"; };
+                tried = tried + "no file '" + relative + "'";
+            };
+            ti = ti + 1;
+        };
+        ri = ri + 1;
+    };
+    var tsid: int = heap::intern_str(v, tried);
+    return ret_one(v, tid, ret_dest, value::Value::Str(tsid));
 };
 
 fun pkg_replace_all(haystack: str, needle: str, repl: str): str = {
@@ -94,6 +254,7 @@ pro resume_require_cont(v[mut, bor]: heap::Vm, tid: int, ret_dest: int): vm::Nat
     var mbase: int = v.threads[tid].frames[top_i].base;
     var[mut] loaded_id: int = -1;
     when([bor]v.threads[tid].frames[top_i].cont_val) { is(value::Value::Table(lid)) { loaded_id = lid; } * {} };
+    var loading_v: value::Value = v.threads[tid].frames[top_i].cont_list[1];
     var[mut] searchers_id: int = -1;
     when([bor]v.threads[tid].frames[top_i].cont_val2) { is(value::Value::Table(sid)) { searchers_id = sid; } * {} };
     var name_v: value::Value = v.threads[tid].frames[top_i].cont_list[0];
@@ -124,6 +285,7 @@ pro resume_require_cont(v[mut, bor]: heap::Vm, tid: int, ret_dest: int): vm::Nat
                 value::Value::Table(loaded_id),
                 name_v,
                 r1,
+                loading_v,
             };
             var res_slot: int = .len(v.threads[tid].stack);
             heap::thread_ensure_stack(v, tid, res_slot + 1);
@@ -133,6 +295,8 @@ pro resume_require_cont(v[mut, bor]: heap::Vm, tid: int, ret_dest: int): vm::Nat
             ffr.native_id = fin_nid;
             ffr.base = res_slot;
             ffr.cont_a = 1;
+            ffr.cont_op = heap::CONT_REQUIRE;
+            ffr.cont_list = { name_v, loading_v };
             ffr.return_dest = ret_dest;
             ffr.expected_results = exp_ret;
             v.threads[tid].frames.push([mov]ffr);
@@ -212,8 +376,8 @@ pro call_package(
         }
         case(PKG_SEARCH_PRELOAD) {
             var name: str = check_str_arg(v, tid, base, argc, 0, "searcher_preload") || on(e) { return ret_err(e); };
-            var g_id: int = v.globals_table;
-            var pt_v: value::Value = heap::table_raw_get_cstr([bor]v, g_id, "package");
+            var pkg_id: int = pkg_table_of([bor]v, native_id);
+            var pt_v: value::Value = value::Value::Table(pkg_id);
             when([bor]pt_v) {
                 is(value::Value::Table(pt)) {
                     var pre_v: value::Value = heap::table_raw_get_cstr([bor]v, pt, "preload");
@@ -266,29 +430,42 @@ pro call_package(
             var fsid: int = heap::intern_str(v, fpath);
             return ret_two(v, tid, ret_dest, value::Value::Closure(cid), value::Value::Str(fsid));
         }
+        case(PKG_SEARCH_LOADER) {
+            var name: str = check_str_arg(v, tid, base, argc, 0, "searcher_loader") || on(e) { return ret_err(e); };
+            if (not pkg_name_is_valid(name)) { return ret_err("invalid restricted module name '" + name + "'"); };
+            return search_with_loader(v, tid, ret_dest, name);
+        }
+        case(PKG_SEARCH_ROOTS) {
+            var name: str = check_str_arg(v, tid, base, argc, 0, "searcher_roots") || on(e) { return ret_err(e); };
+            if (not pkg_name_is_valid(name)) { return ret_err("invalid restricted module name '" + name + "'"); };
+            return search_in_roots(v, tid, native_id, ret_dest, name);
+        }
         case(PKG_REQUIRE) {
             var name: str = check_str_arg(v, tid, base, argc, 0, "require") || on(e) { return ret_err(e); };
-            var g_id: int = v.globals_table;
-            var pt_v: value::Value = heap::table_raw_get_cstr([bor]v, g_id, "package");
+            var pt: int = pkg_table_of([bor]v, native_id);
+            var loading_v: value::Value = v.callbacks[native_id].upvalues[1];
+            var pinned: value::Value = v.callbacks[native_id].upvalues[2];
+            var[mut] loading_id: int = -1;
+            when([bor]loading_v) { is(value::Value::Table(gid)) { loading_id = gid; } * {} };
             var[mut] loaded_id: int = -1;
+            var lv: value::Value = heap::table_raw_get_cstr([bor]v, pt, "loaded");
+            when([bor]lv) { is(value::Value::Table(lid)) { loaded_id = lid; } * {} };
+            var[mut] sv: value::Value = pinned;
+            if (value::is_nil([bor]pinned)) { sv = heap::table_raw_get_cstr([bor]v, pt, "searchers"); };
             var[mut] searchers_id: int = -1;
-            when([bor]pt_v) {
-                is(value::Value::Table(pt)) {
-                    var lv: value::Value = heap::table_raw_get_cstr([bor]v, pt, "loaded");
-                    when([bor]lv) { is(value::Value::Table(lid)) { loaded_id = lid; } * {} };
-                    var sv: value::Value = heap::table_raw_get_cstr([bor]v, pt, "searchers");
-                    when([bor]sv) { is(value::Value::Table(sid)) { searchers_id = sid; } * {} };
-                }
-                * {}
-            };
+            when([bor]sv) { is(value::Value::Table(sid)) { searchers_id = sid; } * {} };
             if (loaded_id < 0) { return ret_err("'package.loaded' must be a table"); };
             var existing: value::Value = heap::table_raw_get_cstr([bor]v, loaded_id, name);
             if (value::is_truthy([bor]existing)) {
                 return ret_one(v, tid, ret_dest, existing);
             };
+            if (not value::is_nil([bor]heap::table_raw_get_cstr([bor]v, loading_id, name))) {
+                return ret_err("loop or previous error loading module '" + name + "'");
+            };
             if (searchers_id < 0) { return ret_err("'package.searchers' must be a table"); };
 
             var nsid: int = heap::intern_str(v, name);
+            heap::set_field_str(v, loading_id, name, value::Value::Bool(true));
             var _pop: opt[heap::CallFrame] = v.threads[tid].frames.pop();
             var mbase: int = .len(v.threads[tid].stack);
             var[mut] rfr: heap::CallFrame = heap::default_frame();
@@ -299,7 +476,8 @@ pro call_package(
             rfr.expected_results = exp_ret;
             rfr.cont_val = value::Value::Table(loaded_id);
             rfr.cont_val2 = value::Value::Table(searchers_id);
-            rfr.cont_list = { value::Value::Str(nsid) };
+            rfr.cont_op = heap::CONT_REQUIRE;
+            rfr.cont_list = { value::Value::Str(nsid), loading_v };
             rfr.cont_str = "";
             rfr.cont_a = 1;
             rfr.cont_b = 0;
@@ -311,6 +489,13 @@ pro call_package(
             when([bor]v.callbacks[native_id].upvalues[0]) { is(value::Value::Table(lid)) { loaded_id = lid; } * {} };
             var name_v: value::Value = v.callbacks[native_id].upvalues[1];
             var ldata: value::Value = v.callbacks[native_id].upvalues[2];
+            var loading_v: value::Value = v.callbacks[native_id].upvalues[3];
+            when([bor]loading_v) {
+                is(value::Value::Table(gid)) {
+                    if (check(heap::table_raw_set(v, gid, name_v, value::Value::Nil))) {};
+                }
+                * {}
+            };
             var mod_ret: value::Value = arg_at([bor]v, tid, base, argc, 0);
             if (not value::is_nil([bor]mod_ret)) {
                 var _s: int = heap::table_raw_set(v, loaded_id, name_v, mod_ret) || on(e) { return ret_err(e); };

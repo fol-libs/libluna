@@ -34,6 +34,9 @@ con[exp] FRAME_FORMAT_CONT: int = 12;
 con[exp] FRAME_PRINT_CONT: int = 13;
 con[exp] FRAME_REQUIRE_CONT: int = 14;
 
+// cont_op of a frame owning a `require` loading entry: cont_list holds the module name and the set.
+con[exp] CONT_REQUIRE: int = 1000;
+
 con[exp] SHORT_STR_MAX: int = 40;
 
 // UserData kinds.
@@ -190,6 +193,59 @@ typ[exp] FinalizerEntry: rec = {
 typ[exp] RecordedDecl: rec = {
     name: str,
     args: vec[value::Value],
+    site: opt[SourceSite],
+};
+
+// Position in a Lua chunk: 1-based line and byte column, column 0 when unknown.
+typ[exp] SourceSite: rec = {
+    file: str,
+    line: int,
+    column: int,
+};
+
+// Bounds enforced while Lua values, Data and text are converted into one another.
+typ[exp] DataLimits: rec = {
+    max_depth: int,
+    max_nodes: int,
+    max_bytes: int,
+    max_encoded_bytes: int,
+};
+
+// Bounds on what a functional evaluation may read and record; a negative bound is unlimited.
+typ[exp] HostLimits: rec = {
+    max_file_bytes: int,
+    max_total_read_bytes: int,
+    max_files: int,
+    max_dir_entries: int,
+    max_declarations: int,
+};
+
+// A Lua function kept across calls into the VM and run when `event` is emitted.
+typ[exp] EventCallback: rec = {
+    id: int,
+    event: str,
+    once: bol,
+    func: value::Value,
+};
+
+// What a host module loader found for one module name.
+typ[exp] ModuleSource: rec = {
+    found: bol,
+    source: vec[u8],
+    reason: str,
+};
+
+// Confinement for `require`; the defaults of `restricted_package` allow no file access at all.
+typ[exp] PackageConfig: rec = {
+    roots: vec[str],
+    allow_binary: bol,
+    allow_searchpath: bol,
+    freeze_searchers: bol,
+    freeze_path: bol,
+    max_module_bytes: int,
+    path_templates: vec[str],
+    has_loader: bol,
+    loader: {pro (name: str): ModuleSource},
 };
 
 typ[exp] Vm: rec = {
@@ -280,6 +336,57 @@ typ[exp] Vm: rec = {
     func_declarations: vec[RecordedDecl],
     func_lib_table: int,
     func_next_fn: int,
+    func_data_limits: DataLimits,
+    func_host_limits: HostLimits,
+    func_read_bytes: int,
+
+    // Metatables marking an empty table as a list or as a map.
+    empty_list_mt: int,
+    empty_map_mt: int,
+
+    // Host-side registry of persistent event callbacks.
+    event_callbacks: vec[EventCallback],
+    event_next_id: int,
+
+    package_config: PackageConfig,
+};
+
+pro no_module_loader(name: str): ModuleSource = {
+    return { found = false, source = {}, reason = "no module loader for '" + name + "'" };
+};
+
+fun[exp] default_data_limits(): DataLimits = {
+    return {
+        max_depth = 512,
+        max_nodes = 1000000,
+        max_bytes = 67108864,
+        max_encoded_bytes = 67108864,
+    };
+};
+
+fun[exp] default_host_limits(): HostLimits = {
+    return {
+        max_file_bytes = 16777216,
+        max_total_read_bytes = 67108864,
+        max_files = 4096,
+        max_dir_entries = 4096,
+        max_declarations = 100000,
+    };
+};
+
+// No roots, text chunks only, frozen searchers and path, no searchpath, 4 MiB per module.
+fun[exp] restricted_package(): PackageConfig = {
+    return {
+        roots = {},
+        allow_binary = false,
+        allow_searchpath = false,
+        freeze_searchers = true,
+        freeze_path = true,
+        max_module_bytes = 4194304,
+        path_templates = { "?.lua", "?/init.lua" },
+        has_loader = false,
+        loader = no_module_loader,
+    };
 };
 
 fun[exp] default_frame(): CallFrame = {
@@ -520,6 +627,14 @@ pro[exp] new_vm(): Vm = {
         func_declarations = {},
         func_lib_table = -1,
         func_next_fn = -1,
+        func_data_limits = default_data_limits(),
+        func_host_limits = default_host_limits(),
+        func_read_bytes = 0,
+        empty_list_mt = -1,
+        empty_map_mt = -1,
+        event_callbacks = {},
+        event_next_id = 0,
+        package_config = restricted_package(),
     };
     // Pre-intern and pin all 29 metamethod names.
     var[mut] mm: int = 0;
@@ -538,6 +653,12 @@ pro[exp] new_vm(): Vm = {
     if (check(table_raw_set([mut, bor]vm, reg_id, value::Value::Int(2), value::Value::Table(glob_id)))) {};
     var g_key: int = intern_str([mut, bor]vm, "_G");
     if (check(table_raw_set([mut, bor]vm, glob_id, value::Value::Str(g_key), value::Value::Table(glob_id)))) {};
+    var list_mt: int = table_new([mut, bor]vm, 0, 0);
+    var map_mt: int = table_new([mut, bor]vm, 0, 0);
+    vm.tables[list_mt].readonly = true;
+    vm.tables[map_mt].readonly = true;
+    vm.empty_list_mt = list_mt;
+    vm.empty_map_mt = map_mt;
     vm.main_thread = thread_new([mut, bor]vm, true);
     vm.current_thread = vm.main_thread;
     vm.mem_base_bytes = vm.mem_bytes;
