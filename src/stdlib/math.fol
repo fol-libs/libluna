@@ -50,7 +50,7 @@ pro[exp] load_math(v[mut, bor]: heap::Vm): non = {
     heap::register_native(v, mt, "type", NK_MATH, MATH_TYPE);
     heap::register_native(v, mt, "ult", NK_MATH, MATH_ULT);
 
-    heap::set_field_str(v, mt, "pi", value::Value::Float(std::nums::PI));
+    heap::set_field_str(v, mt, "pi", value::Value::Float(std::math::PI));
     heap::set_field_str(v, mt, "huge", value::Value::Float(value::pos_inf()));
     heap::set_field_str(v, mt, "maxinteger", value::Value::Int(value::INT_MAX));
     heap::set_field_str(v, mt, "mininteger", value::Value::Int(value::int_min()));
@@ -193,11 +193,11 @@ pro call_math(v[mut, bor]: heap::Vm, tid: int, tag: int, base: int, argc: int, r
         }
         case(MATH_DEG) {
             var x: flt = check_flt_arg([bor]v, tid, base, argc, 0, "deg") || on(e) { return ret_err(e); };
-            return ret_one(v, tid, ret_dest, norm_flt(is_func, x * (180.0 / std::nums::PI)));
+            return ret_one(v, tid, ret_dest, norm_flt(is_func, x * (180.0 / std::math::PI)));
         }
         case(MATH_RAD) {
             var x: flt = check_flt_arg([bor]v, tid, base, argc, 0, "rad") || on(e) { return ret_err(e); };
-            return ret_one(v, tid, ret_dest, norm_flt(is_func, x * (std::nums::PI / 180.0)));
+            return ret_one(v, tid, ret_dest, norm_flt(is_func, x * (std::math::PI / 180.0)));
         }
         case(MATH_EXP) {
             var x: flt = check_flt_arg([bor]v, tid, base, argc, 0, "exp") || on(e) { return ret_err(e); };

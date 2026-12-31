@@ -371,11 +371,8 @@ pro call_os(
             return ret_one(v, tid, ret_dest, value::Value::Bool(true));
         }
         case(OS_TMPNAME) {
-            var tp: str = std::fs::temp_path("luna-");
-            if (.len(tp) == 0) { return ret_err("unable to generate a unique filename"); };
-            var h: int = std::fs::open_write(tp);
-            if (h < 0) { return ret_err("unable to generate a unique filename"); };
-            var _c: int = std::fs::close(h);
+            var tp: str = std::fs::temp_path("luna-") || return ret_err("unable to generate a unique filename");
+            if (check(std::fs::open_write(tp))) { return ret_err("unable to generate a unique filename"); };
             var sid: int = heap::intern_str(v, tp);
             return ret_one(v, tid, ret_dest, value::Value::Str(sid));
         }

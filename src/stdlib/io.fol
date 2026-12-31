@@ -23,6 +23,8 @@ con FILE_TOSTRING: int = 27;
 con FILE_GC: int = 28;
 con FILE_LINES_ITER: int = 29;
 
+// UserData keeps raw handles, and lives longer than any File or Child of std:
+// what works on them here are the host calls that take a handle.
 // Special handle tags stored in UserData.handle for standard streams.
 con STD_STDIN: int = -1;
 con STD_STDOUT: int = -2;
@@ -98,25 +100,25 @@ pro io_open_handle(path: str, mode_in: str): int / str = {
     };
     var[mut] h: int = -1;
     if (mode == "r") {
-        h = std::fs::open_read(path);
+        h = .file_open(path, std::fs::MODE_READ);
     } else if (mode == "w") {
-        h = std::fs::open_write(path);
+        h = .file_open(path, std::fs::MODE_WRITE);
     } else if (mode == "a") {
-        h = std::fs::open_append(path);
+        h = .file_open(path, std::fs::MODE_APPEND);
     } else if (mode == "r+") {
         if (not .file_exists(path)) {
             report path + ": No such file or directory";
         };
-        h = std::fs::open_update(path);
+        h = .file_open(path, std::fs::MODE_UPDATE);
     } else if (mode == "w+") {
-        h = std::fs::open_update(path);
+        h = .file_open(path, std::fs::MODE_UPDATE);
         if (h >= 0) {
-            var _t: int = std::fs::ftruncate(h, 0);
+            var _t: int = .fd_truncate(h, 0);
         };
     } else if (mode == "a+") {
-        h = std::fs::open_update(path);
+        h = .file_open(path, std::fs::MODE_UPDATE);
         if (h >= 0) {
-            var _sk: int = std::fs::seek(h, 0, std::fs::FROM_END);
+            var _sk: int = .file_seek(h, 0, std::fs::FROM_END);
         };
     } else {
         report "invalid mode '" + mode_in + "'";
@@ -131,7 +133,7 @@ pro io_open_handle(path: str, mode_in: str): int / str = {
 
 // Read a single byte from an OS file handle; returns -1 on EOF.
 pro file_read_byte(handle: int): int = {
-    var b: vec[u8] = std::fs::read_chunk(handle, 1);
+    var b: vec[u8] = .file_read(handle, 1);
     if (.len(b) == 0) { return -1; };
     return value::u8_to_int(b[0]);
 };
@@ -182,7 +184,7 @@ pro file_read_number(handle: int): value::Value = {
             ch = file_read_byte(handle);
         } else {
             // Put back the non-matching byte via seek(-1, FROM_HERE).
-            var _bk: int = std::fs::seek(handle, -1, std::fs::FROM_HERE);
+            var _bk: int = .file_seek(handle, -1, std::fs::FROM_HERE);
             break;
         };
     };
@@ -220,16 +222,16 @@ pro file_read_one(v[mut, bor]: heap::Vm, uid: int, fmt: value::Value): value::Va
                 return value::Value::Str(sid);
             };
             if (cnt == 0) {
-                var peek: vec[u8] = std::fs::read_chunk(handle, 1);
+                var peek: vec[u8] = .file_read(handle, 1);
                 if (.len(peek) == 0) { return value::Value::Nil; };
-                var _bk: int = std::fs::seek(handle, -1, std::fs::FROM_HERE);
+                var _bk: int = .file_seek(handle, -1, std::fs::FROM_HERE);
                 var sid0: int = heap::intern_str(v, "");
                 return value::Value::Str(sid0);
             };
             var[mut] buf: vec[u8] = {};
             var[mut] rem: int = cnt;
             while (rem > 0) {
-                var chunk: vec[u8] = std::fs::read_chunk(handle, .min(rem, 65536));
+                var chunk: vec[u8] = .file_read(handle, .min(rem, 65536));
                 if (.len(chunk) == 0) { break; };
                 value::bytes_push_vec([mut, bor]buf, [bor]chunk);
                 rem = rem - .len(chunk);
@@ -262,7 +264,7 @@ pro file_read_one(v[mut, bor]: heap::Vm, uid: int, fmt: value::Value): value::Va
         };
         var[mut] buf: vec[u8] = {};
         while (true) {
-            var chunk: vec[u8] = std::fs::read_chunk(handle, 65536);
+            var chunk: vec[u8] = .file_read(handle, 65536);
             if (.len(chunk) == 0) { break; };
             value::bytes_push_vec([mut, bor]buf, [bor]chunk);
             if (.len(buf) > value::MAX_STRING_LEN) { report "read result too large"; };
@@ -322,7 +324,7 @@ pro file_write_args(v[mut, bor]: heap::Vm, tid: int, uid: int, base: int, start_
         } else if (handle == STD_STDERR) {
             vm::emit_stderr(v, value::bytes_to_str_lossy([bor]b));
         } else {
-            var written: int = std::fs::write_chunk(handle, [mov]b);
+            var written: int = .file_write(handle, [mov]b);
             if (written < 0) {
                 var emsg: str = std::os::error();
                 var esid: int = heap::intern_str(v, emsg);
@@ -347,7 +349,7 @@ pro file_close_ud(v[mut, bor]: heap::Vm, tid: int, uid: int, ret_dest: int, is_g
     };
     v.userdata[uid].aux_bol = true;
     var kind: int = v.userdata[uid].kind;
-    var _cl: int = std::fs::close(handle);
+    var _cl: int = .file_close(handle);
     if (.len(v.userdata[uid].aux_str) > 0) {
         var tmp_p: str = v.userdata[uid].aux_str;
         var _rm: int = .remove_file(tmp_p);
@@ -355,7 +357,7 @@ pro file_close_ud(v[mut, bor]: heap::Vm, tid: int, uid: int, ret_dest: int, is_g
     };
     if (kind == heap::UD_PIPE) {
         var ch: int = v.userdata[uid].aux_int;
-        var st: int = std::os::await_child(ch);
+        var st: int = .child_wait(ch);
         if (is_gc) { return ret_none(); };
         var ex_sid: int = heap::intern_str(v, "exit");
         var ok_v: value::Value = value::Value::Bool(true);
@@ -440,7 +442,7 @@ pro call_io(
             var uid: int = v.default_output_ud;
             if (v.userdata[uid].aux_bol) { return ret_err("attempt to use a closed file"); };
             var h: int = v.userdata[uid].handle;
-            if (h >= 0) { var _fl: int = std::fs::flush(h); };
+            if (h >= 0) { var _fl: int = .file_flush(h); };
             return ret_one(v, tid, ret_dest, value::Value::Bool(true));
         }
         case(IO_INPUT) {
@@ -507,7 +509,7 @@ pro call_io(
             if (mode != "r" and mode != "w") {
                 return ret_err("bad argument #2 to 'popen' (invalid mode)");
             };
-            var p: vec[int] = std::fs::pipe();
+            var p: vec[int] = .pipe_open();
             if (.len(p) < 2) {
                 var esid: int = heap::intern_str(v, "failed to create pipe");
                 return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));
@@ -523,10 +525,10 @@ pro call_io(
                 close_fd = r_fd;
             };
             var args: vec[str] = { "-c", prog };
-            var ch: int = std::os::spawn_io("/bin/sh", [mov]args, [mov]streams);
-            var _cf: int = std::fs::close(close_fd);
+            var ch: int = .child_spawn_io("/bin/sh", [mov]args, [mov]streams);
+            var _cf: int = .file_close(close_fd);
             if (ch < 0) {
-                var _kf: int = std::fs::close(keep_fd);
+                var _kf: int = .file_close(keep_fd);
                 var esid: int = heap::intern_str(v, std::os::error());
                 return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));
             };
@@ -553,12 +555,11 @@ pro call_io(
             return ret_vals(v, tid, ret_dest, [bor]out);
         }
         case(IO_TMPFILE) {
-            var tp: str = std::fs::temp_path("luna-tmp-");
-            if (.len(tp) == 0) {
-                var esid: int = heap::intern_str(v, std::os::error());
+            var tp: str = std::fs::temp_path("luna-tmp-") || on(e) {
+                var esid: int = heap::intern_str(v, e.message);
                 return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));
             };
-            var h: int = std::fs::open_update(tp);
+            var h: int = .file_open(tp, std::fs::MODE_UPDATE);
             if (h < 0) {
                 var _rm: int = .remove_file(tp);
                 var esid: int = heap::intern_str(v, std::os::error());
@@ -599,7 +600,7 @@ pro call_io(
             var uid: int = check_file_ud([bor]v, tid, base, argc, 0, "flush") || on(e) { return ret_err(e); };
             if (v.userdata[uid].aux_bol) { return ret_err("attempt to use a closed file"); };
             var h: int = v.userdata[uid].handle;
-            if (h >= 0) { var _fl: int = std::fs::flush(h); };
+            if (h >= 0) { var _fl: int = .file_flush(h); };
             return ret_one(v, tid, ret_dest, value::Value::Bool(true));
         }
         case(FILE_LINES) {
@@ -668,7 +669,7 @@ pro call_io(
                 var esid: int = heap::intern_str(v, "Invalid argument");
                 return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));
             };
-            var pos: int = std::fs::seek(h, offset, w);
+            var pos: int = .file_seek(h, offset, w);
             if (pos < 0) {
                 var esid: int = heap::intern_str(v, std::os::error());
                 return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));

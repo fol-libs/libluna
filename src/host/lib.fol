@@ -18,37 +18,29 @@ fun failed_read(over: bol, error: str): FileRead = {
 // Read a whole file of at most `limit` bytes; a negative limit is no limit.
 pro[exp] read_limited(path: str, limit: int): FileRead = {
     if (.is_dir(path)) { return failed_read(false, "Is a directory"); };
-    var fh: int = std::fs::open_read(path);
-    if (fh < 0) { return failed_read(false, std::os::error()); };
-    var info: vec[int] = std::fs::fstat(fh);
-    if (.len(info) == 0) {
-        var why: str = std::os::error();
-        std::fs::close(fh);
-        return failed_read(false, why);
-    };
-    var st: std::fs::Stat = std::fs::stat_from_vec(info);
+    var file: std::fs::File = std::fs::open_read(path) || on(e) { return failed_read(false, e.message); };
+    var st: std::fs::Stat = std::fs::fstat([bor]file) || on(e) { return failed_read(false, e.message); };
     if (limit < 0 or (std::fs::is_reg(st.mode) and st.size > 0 and st.size <= limit)) {
-        std::fs::close(fh);
         var whole: vec[u8] = .read_bytes(path);
         if (.os_error_kind() != 0) { return failed_read(false, std::os::error()); };
         if (limit >= 0 and .len(whole) > limit) { return failed_read(true, ""); };
         return { bytes = [mov]whole, over = false, error = "" };
     };
     if (std::fs::is_reg(st.mode) and st.size > limit) {
-        std::fs::close(fh);
         return failed_read(true, "");
     };
 
     // Size unknown up front: stop as soon as the limit is passed.
     var[mut] out: vec[u8] = {};
     while (.len(out) <= limit) {
-        var piece: vec[u8] = std::fs::read_chunk(fh, .min(READ_CHUNK, limit + 1 - .len(out)));
+        var piece: vec[u8] = std::fs::read_chunk([bor]file, .min(READ_CHUNK, limit + 1 - .len(out))) || on(e) {
+            return failed_read(false, e.message);
+        };
         var n: int = .len(piece);
         if (n == 0) { break; };
         var[mut] i: int = 0;
         while (i < n) { out.push(piece[i]); i = i + 1; };
     };
-    std::fs::close(fh);
     if (.len(out) > limit) { return failed_read(true, ""); };
     return { bytes = [mov]out, over = false, error = "" };
 };
@@ -70,7 +62,7 @@ pro[exp] resolve_inside(root: str, relative: str): str = {
         if (parts[i] == "..") { return ""; };
         i = i + 1;
     };
-    var resolved: str = std::fs::resolve(root + "/" + relative);
-    if (.len(resolved) == 0 or not is_inside(root, resolved)) { return ""; };
+    var resolved: str = std::fs::resolve(root + "/" + relative) || return "";
+    if (not is_inside(root, resolved)) { return ""; };
     return resolved;
 };

@@ -606,7 +606,7 @@ pro[exp] gc_collect(vm[mut, bor]: Vm): non = {
             } else {
                 // Close any leaked file handle on dead file userdata.
                 if (vm.userdata[i].kind == UD_FILE and vm.userdata[i].handle >= 0 and not vm.userdata[i].aux_bol) {
-                    std::fs::close(vm.userdata[i].handle);
+                    .file_close(vm.userdata[i].handle);
                 };
                 vm.userdata[i].alive = false;
                 vm.userdata[i].aux_vals.clear();

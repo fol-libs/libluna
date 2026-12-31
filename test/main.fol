@@ -119,7 +119,10 @@ pro[] run_func_expect_err(label: str, src: str, needle: str): int = {
 
 pro[] run_script_file(dir: str, name: str): int = {
     var path: str = dir + "/" + name;
-    var src: str = std::fs::read_file(path);
+    var src: str = std::fs::read_file(path) || on(e) {
+        std::io::echo_str("FAIL script " + name + ": " + path + ": " + e.message);
+        return 1;
+    };
     return run_lua_ok("script " + name, src);
 };
 
@@ -452,8 +455,7 @@ pro[] test_parity_audit(): int = {
     var[mut] bad: int = 0;
 
     // 1. Verbatim PUC-Rio / onix strings.lua test suite.
-    var strings_src: str = std::fs::read_file("/home/bresilla/data/code/onix/luna/tests/strings.lua");
-    bad = bad + run_lua_ok("parity strings.lua (full suite)", strings_src);
+    bad = bad + run_script_file("/home/bresilla/data/code/onix/luna/tests", "strings.lua");
 
     // 2. require + package.searchers + xpcall + error positions.
     bad = bad + run_lua_ok("parity package.searchers, xpcall, error positions",

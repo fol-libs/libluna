@@ -647,12 +647,6 @@ pro call_base(
             if (.len(fname) == 0) {
                 raw = .str_bytes(.read_all());
             } else {
-                var fh: int = std::fs::open_read(fname);
-                if (fh < 0) {
-                    var esid: int = heap::intern_str(v, "cannot open " + fname + ": " + std::os::error());
-                    return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));
-                };
-                std::fs::close(fh);
                 if (.is_dir(fname)) {
                     var esid: int = heap::intern_str(v, "cannot open " + fname + ": Is a directory");
                     return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));
@@ -680,11 +674,6 @@ pro call_base(
             if (.len(fname) == 0) {
                 raw = .str_bytes(.read_all());
             } else {
-                var fh: int = std::fs::open_read(fname);
-                if (fh < 0) {
-                    return ret_err("cannot open " + fname + ": " + std::os::error());
-                };
-                std::fs::close(fh);
                 if (.is_dir(fname)) {
                     return ret_err("cannot open " + fname + ": Is a directory");
                 };

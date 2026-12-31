@@ -762,9 +762,9 @@ pro toml_apply_header(ta[mut, bor]: TomlArena, root_tid: int, keys[bor]: vec[str
             ta.tables[cid].defined = true;
             return 0;
         };
-        report "the table '" + std::strn::join(keys, ".") + "' is defined twice";
+        report "the table '" + std::strn::join([bor]keys, ".") + "' is defined twice";
     };
-    report "'" + std::strn::join(keys, ".") + "' is already defined as another kind of value";
+    report "'" + std::strn::join([bor]keys, ".") + "' is already defined as another kind of value";
 };
 
 fun toml_at_path(ta[bor]: TomlArena, root_tid: int, path[bor]: vec[str]): int = {
@@ -796,7 +796,7 @@ pro toml_insert_val(ta[mut, bor]: TomlArena, start_tid: int, keys[bor]: vec[str]
     };
     var last: str = keys[kn - 1];
     if (toml_table_pos([bor]ta, cur, last) >= 0) {
-        report "the key '" + std::strn::join(keys, ".") + "' is defined twice";
+        report "the key '" + std::strn::join([bor]keys, ".") + "' is defined twice";
     };
     var ent: TomlEntry = { key = last, kind = TNODE_VALUE, data_nid = data_nid, table_id = -1, table_ids = {} };
     ta.tables[cur].entries.push([mov]ent);

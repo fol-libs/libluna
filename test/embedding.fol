@@ -148,7 +148,7 @@ pro[] test_restricted_package(): int = {
     var _w3: int = .write_file(root + "/bin.lua", .str_from_bytes({ 27 }) + "Luna");
     var _w4: int = .write_file(root + "/big.lua", std::strn::repeat("x", 2048));
     var _w5: int = .write_file(base + "/secret.lua", "return { secret = true }");
-    var _ln: int = std::fs::make_link(base + "/secret.lua", root + "/escape.lua");
+    std::fs::make_link(base + "/secret.lua", root + "/escape.lua") || panic "cannot make the link";
 
     var[mut] cfg: libluna::heap::PackageConfig = libluna::heap::restricted_package();
     cfg.roots = { root };

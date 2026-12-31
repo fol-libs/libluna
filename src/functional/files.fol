@@ -205,12 +205,11 @@ fun specs_contains(specs[bor]: vec[FileSpec], name: str): bol = {
 
 // Returns nil if missing, "" if directory, or SHA-256 hex of file bytes.
 pro current_file_hash(fpath: str): opt[str] / str = {
-    var st: vec[int] = std::fs::lstat(fpath);
-    if (.len(st) < 13) {
-        if (std::os::not_found()) { return nil; };
-        report fpath + ": " + std::os::error();
+    var st: std::fs::Stat = std::fs::lstat(fpath) || on(e) {
+        if (e.kind == std::os::ERR_NOT_FOUND) { return nil; };
+        report fpath + ": " + e.message;
     };
-    if (std::fs::is_dir_mode(st[2])) { return ""; };
+    if (std::fs::is_dir_mode(st.mode)) { return ""; };
     var raw: vec[u8] = .read_bytes(fpath);
     if (std::os::failed()) {
         report fpath + ": " + std::os::error();
@@ -272,8 +271,7 @@ pro[exp] write_files(ds[bor]: DataStore, root_nid: int, out_dir: str, force: bol
     if (.make_dir(out_dir) != 0) {
         report out_dir + ": " + std::os::error();
     };
-    var[mut] canon_out: str = std::fs::resolve(out_dir);
-    if (.len(canon_out) == 0) { canon_out = out_dir; };
+    var canon_out: str = std::fs::resolve(out_dir) || out_dir;
     var[mut] out_prefix: str = canon_out + "/";
     if (std::strn::ends_with(canon_out, "/")) { out_prefix = canon_out; };
     var previous: vec[FileHashEntry] = read_manifest(out_dir) || report;
@@ -291,7 +289,7 @@ pro[exp] write_files(ds[bor]: DataStore, root_nid: int, out_dir: str, force: bol
         var[mut] pi: int = 0;
         while (pi < pn - 1) {
             pcur = std::path::join(pcur, pparts[pi]);
-            var pres: str = std::fs::resolve(pcur);
+            var pres: str = std::fs::resolve(pcur) || "";
             if (.len(pres) > 0 and pres != canon_out and not std::strn::starts_with(pres, out_prefix)) {
                 report name + ": resolves outside the output directory";
             };
@@ -381,7 +379,7 @@ pro[exp] write_files(ds[bor]: DataStore, root_nid: int, out_dir: str, force: bol
             var[mut] safe_stale: bol = is_safe_rel_path(pname);
             while (safe_stale and si < sn - 1) {
                 scur = std::path::join(scur, sparts[si]);
-                var sres: str = std::fs::resolve(scur);
+                var sres: str = std::fs::resolve(scur) || "";
                 if (.len(sres) > 0 and sres != canon_out and not std::strn::starts_with(sres, out_prefix)) {
                     safe_stale = false;
                 };

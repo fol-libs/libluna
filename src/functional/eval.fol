@@ -205,16 +205,18 @@ pro resolve_in_root(root_dir: str, name: str): str / str = {
         i = i + 1;
     };
     var joined: str = std::path::join(root_dir, name);
-    var canon: str = std::fs::resolve(joined);
-    if (.len(canon) == 0) {
-        report std::os::error();
-    };
+    var canon: str = std::fs::resolve(joined) || on(e) { report e.message; };
     var[mut] root_prefix: str = root_dir + "/";
     if (std::strn::ends_with(root_dir, "/")) { root_prefix = root_dir; };
     if (canon != root_dir and not std::strn::starts_with(canon, root_prefix)) {
         report "the import resolves outside the root";
     };
     return canon;
+};
+
+pro entry_mode(path: str): int = {
+    var st: std::fs::Stat = std::fs::stat(path) || return 0;
+    return st.mode;
 };
 
 // Read directory entries inside `root_dir` as canonical DataStore map { name = "file"|"directory"|"other" }.
@@ -244,12 +246,10 @@ pro read_dir_listing(root_dir: str, name: str, max_entries: int): DataStore / st
         var ename: str = names[i];
         var epath: str = std::path::join(target, ename);
         var[mut] kind_s: str = "other";
-        var st: vec[int] = std::fs::stat(epath);
-        if (.len(st) >= 13) {
-            var mode: int = st[2];
-            if (std::fs::is_dir_mode(mode)) { kind_s = "directory"; }
-            else if (std::fs::is_reg(mode)) { kind_s = "file"; };
-        };
+        // An entry that cannot be looked at, such as a dangling link, is "other".
+        var mode: int = entry_mode(epath);
+        if (std::fs::is_dir_mode(mode)) { kind_s = "directory"; }
+        else if (std::fs::is_reg(mode)) { kind_s = "file"; };
         var kid: int = data_add_str([mut, bor]ds, ename);
         var vid: int = data_add_str([mut, bor]ds, kind_s);
         var dp: DataPair = { key = kid, val = vid };
@@ -1445,16 +1445,10 @@ fun[exp] eval_diagnostic(message: str): Diagnostic = {
 
 // Evaluate a configuration file end to end in a pure functional VM.
 pro[exp] evaluate(file_path: str, opts[bor]: EvalOptions): Evaluated / str = {
-    var canon_file: str = std::fs::resolve(file_path);
-    if (.len(canon_file) == 0) {
-        report file_path + ": " + std::os::error();
-    };
+    var canon_file: str = std::fs::resolve(file_path) || on(e) { report file_path + ": " + e.message; };
     var[mut] root_dir: str = "";
     if (opts.has_root) {
-        root_dir = std::fs::resolve(opts.root_dir);
-        if (.len(root_dir) == 0) {
-            report opts.root_dir + ": " + std::os::error();
-        };
+        root_dir = std::fs::resolve(opts.root_dir) || on(e) { report opts.root_dir + ": " + e.message; };
     } else {
         root_dir = std::path::parent(canon_file);
         if (.len(root_dir) == 0) { root_dir = "/"; };

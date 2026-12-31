@@ -76,13 +76,13 @@ pro[exp] load_package_with(v[mut, bor]: heap::Vm, cfg: heap::PackageConfig): non
     var[mut] roots: vec[str] = {};
     var[mut] i: int = 0;
     while (i < .len(cfg.roots)) {
-        var root: str = std::fs::resolve(cfg.roots[i]);
+        var root: str = std::fs::resolve(cfg.roots[i]) || "";
         if (.len(root) > 0) { roots.push(root); };
         i = i + 1;
     };
 
     var cfg_sid: int = heap::intern_str(v, "/\n;\n?\n!\n-\n");
-    var path_sid: int = heap::intern_str(v, std::strn::join(cfg.path_templates, ";"));
+    var path_sid: int = heap::intern_str(v, std::strn::join([bor]cfg.path_templates, ";"));
     heap::set_field_str(v, pt, "config", value::Value::Str(cfg_sid));
     heap::set_field_str(v, pt, "path", value::Value::Str(path_sid));
     heap::set_field_str(v, pt, "loaded", value::Value::Table(loaded));
@@ -418,12 +418,9 @@ pro call_package(
                 return ret_one(v, tid, ret_dest, value::Value::Str(esid));
             };
             var fpath: str = found[0];
-            var pfh: int = std::fs::open_read(fpath);
-            if (pfh < 0) {
-                return ret_err("error loading module '" + name + "' from file '" + fpath + "':\n\t" + std::os::error());
+            var bytes: vec[u8] = std::fs::read_bytes(fpath) || on(e) {
+                return ret_err("error loading module '" + name + "' from file '" + fpath + "':\n\t" + e.message);
             };
-            std::fs::close(pfh);
-            var bytes: vec[u8] = .read_bytes(fpath);
             var cid: int = compiler::load_chunk(v, [bor]bytes, "@" + fpath, "bt", value::Value::Table(g_id)) || on(e) {
                 return ret_err("error loading module '" + name + "' from file '" + fpath + "':\n\t" + e.msg);
             };
