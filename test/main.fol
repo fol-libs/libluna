@@ -330,7 +330,7 @@ pro[] test_functional_mode(): int = {
         + "assert(checked.port == 80 and checked.host == 'localhost')\n");
 
     // End-to-end evaluation of onix/luna's home.lua + caching + write_files manifest lifecycle!
-    var home_path: str = "/home/bresilla/data/code/onix/luna/examples/functional/home/home.lua";
+    var home_path: str = "test/lua/home/home.lua";
     var tmp_base: str = "/tmp/libluna-fol-test-suite";
     var _rm0: int = .remove_dir_all(tmp_base);
     var cache_dir: str = tmp_base + "/cache";
@@ -455,7 +455,7 @@ pro[] test_parity_audit(): int = {
     var[mut] bad: int = 0;
 
     // 1. Verbatim PUC-Rio / onix strings.lua test suite.
-    bad = bad + run_script_file("/home/bresilla/data/code/onix/luna/tests", "strings.lua");
+    bad = bad + run_script_file("test/lua", "strings.lua");
 
     // 2. require + package.searchers + xpcall + error positions.
     bad = bad + run_lua_ok("parity package.searchers, xpcall, error positions",
@@ -789,7 +789,7 @@ pro[] main(): int = {
 
     bad = bad + run_lua_ok("Lua sees version 0.8.0", "for _, v in pairs(_G) do if v == '0.8.0' then return end end error('no version')");
 
-    var scripts_dir: str = "/home/bresilla/data/code/onix/luna/tests/scripts";
+    var scripts_dir: str = "test/lua/scripts";
     var scripts: vec[str] = {
         "arithmetic.lua", "attributes.lua", "basic.lua", "bit.lua", "concat.lua",
         "coroutine.lua", "environment.lua", "expression_order.lua", "for.lua",

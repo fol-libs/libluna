@@ -40,7 +40,8 @@ compatibility, and served as the direct fork base for `onix-os/luna`.
 - **Lua 5.4** (https://www.lua.org, MIT — Copyright (c) 1994–2024 Lua.org,
   PUC-Rio; Roberto Ierusalimschy, Luiz Henrique de Figueiredo, Waldemar Celes)
   for the language specification, bytecode semantics, and upstream conformance
-  tests (`strings.lua` et al.).
+  tests (`strings.lua` et al.). `test/lua` holds copies of these tests and of the
+  test scripts of `onix-os/luna`; `test/lua/LICENSE` is the license of the latter.
 - **Starlark** for the strict pure-evaluation and deep-frozen output model used
   by functional mode.
 - **NixOS `nixpkgs` `lib.modules`** (MIT, NixOS contributors) for the fixpoint
