@@ -561,8 +561,8 @@ pro call_io(
             };
             var h: int = .file_open(tp, std::fs::MODE_UPDATE);
             if (h < 0) {
-                var _rm: int = .remove_file(tp);
                 var esid: int = heap::intern_str(v, std::os::error());
+                var _rm: int = .remove_file(tp);
                 return ret_two(v, tid, ret_dest, value::Value::Nil, value::Value::Str(esid));
             };
             var fmt: int = v.file_mt;

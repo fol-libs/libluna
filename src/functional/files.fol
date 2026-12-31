@@ -236,18 +236,21 @@ pro write_file_atomic(fpath: str, bytes[bor]: vec[u8], executable: bol): int / s
         report fpath + ": " + std::os::error();
     };
     if (.write_bytes(tmp, bytes) != 0) {
+        var why: str = std::os::error();
         var _rm: int = .remove_file(tmp);
-        report fpath + ": " + std::os::error();
+        report fpath + ": " + why;
     };
     var mode: int = 420;
     if (executable) { mode = 493; };
     if (.set_permissions(tmp, mode) != 0) {
+        var why: str = std::os::error();
         var _rm: int = .remove_file(tmp);
-        report fpath + ": " + std::os::error();
+        report fpath + ": " + why;
     };
     if (.rename_file(tmp, fpath) != 0) {
+        var why: str = std::os::error();
         var _rm: int = .remove_file(tmp);
-        report fpath + ": " + std::os::error();
+        report fpath + ": " + why;
     };
     return 0;
 };
