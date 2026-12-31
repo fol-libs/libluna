@@ -1,6 +1,6 @@
 pro[] build(): non = {
     var build = .build();
-    build.meta({ name = "libluna", version = "0.8.0" });
+    build.meta({ name = "libluna", version = "0.9.0" });
     build.add_dep({ alias = "std", source = "internal", target = "standard" });
     var graph = build.graph();
     var app = graph.add_exe({

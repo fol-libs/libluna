@@ -1,6 +1,6 @@
 # Introduction
 
-**libluna** (`v0.8.0`) is a complete Lua 5.4 stackless virtual machine, bytecode compiler, cycle-collecting garbage collector, and deterministic pure functional configuration evaluator written in [FOL](https://github.com/fol-lang/fol). It is a direct FOL port of [onix-os/luna](https://github.com/onix-os/luna), carrying forward the stackless interpreter and bounded execution model originating in `piccolo`, `gc-arena`, and `ottavino`.
+**libluna** (`v0.9.0`) is a complete Lua 5.4 stackless virtual machine, bytecode compiler, cycle-collecting garbage collector, and deterministic pure functional configuration evaluator written in [FOL](https://github.com/fol-lang/fol). It is a direct FOL port of [onix-os/luna](https://github.com/onix-os/luna), carrying forward the stackless interpreter and bounded execution model originating in `piccolo`, `gc-arena`, and `ottavino`.
 
 `libluna` serves two complementary roles from a single codebase and binary:
 

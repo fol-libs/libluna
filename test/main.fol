@@ -784,7 +784,7 @@ pro[] main(): int = {
     var[mut] bad: int = 0;
 
     bad = bad + expect_true("help text names libluna", std::strn::contains(libluna::app::help_text(), "libluna"));
-    bad = bad + expect_true("version text includes 0.8.0", std::strn::contains(libluna::app::version_text(), "0.8.0"));
+    bad = bad + expect_true("version text includes 0.9.0", std::strn::contains(libluna::app::version_text(), "0.9.0"));
     bad = bad + expect_true("definitions embedded", std::strn::contains(libluna::functional::functional_definitions_lua(), "luna-functional"));
 
     bad = bad + run_lua_ok("Lua sees version 0.8.0", "for _, v in pairs(_G) do if v == '0.8.0' then return end end error('no version')");

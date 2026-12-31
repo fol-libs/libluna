@@ -2,7 +2,7 @@
 
 use std: pkg = {"std"};
 
-con[exp] VERSION: str = "0.8.0";
+con[exp] VERSION: str = "0.9.0";
 
 fun[exp] version_text(): str = {
     return "libluna " + VERSION;

@@ -54,7 +54,7 @@ After installation, verify the binary:
 
 ```sh
 libluna --version
-# libluna 0.8.0
+# libluna 0.9.0
 ```
 
 ## Building Directly with `fol`
@@ -64,7 +64,7 @@ The package build graph is declared in `build.fol`:
 ```fol
 pro[] build(): non = {
     var build = .build();
-    build.meta({ name = "libluna", version = "0.8.0" });
+    build.meta({ name = "libluna", version = "0.9.0" });
     build.add_dep({ alias = "std", source = "internal", target = "standard" });
     var graph = build.graph();
     var app = graph.add_exe({
