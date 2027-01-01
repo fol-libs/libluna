@@ -1,6 +1,6 @@
 # Installation & Building
 
-`libluna` is written in [FOL](https://github.com/fol-lang/fol) and requires the FOL toolchain (`>= 0.3.13`). It compiles to a single standalone executable (`.fol/install/bin/libluna`) with zero runtime Lua dependencies and can also be imported as a FOL package from another project.
+`libluna` is written in [FOL](https://github.com/fol-lang/fol) and requires the FOL toolchain (`>= 0.11.1`). It compiles to a single standalone executable (`.fol/install/bin/libluna`) with zero runtime Lua dependencies and can also be imported as a FOL package from another project.
 
 ## Development Shell via Nix Flake
 
@@ -54,7 +54,7 @@ After installation, verify the binary:
 
 ```sh
 libluna --version
-# libluna 0.9.0
+# libluna 0.9.1
 ```
 
 ## Building Directly with `fol`
@@ -64,7 +64,8 @@ The package build graph is declared in `build.fol`:
 ```fol
 pro[] build(): non = {
     var build = .build();
-    build.meta({ name = "libluna", version = "0.9.0" });
+    build.require_fol({ minimum = "0.11.1" });
+    build.meta({ name = "libluna", version = "0.9.1" });
     build.add_dep({ alias = "std", source = "internal", target = "standard" });
     var graph = build.graph();
     var app = graph.add_exe({

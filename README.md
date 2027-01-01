@@ -74,7 +74,7 @@ Benchmarked with `fol 0.3.13` release build (`1.80 MiB` stripped, including `run
 
 ## Building & Testing
 
-Requires the [FOL](https://github.com/fol-lang/fol) toolchain (`>= 0.3.13`, provided by `flake.nix`). Build recipes live in `.make.lua` for [oslo](https://github.com/termworks/oslo):
+Requires the [FOL](https://github.com/fol-lang/fol) toolchain (`>= 0.11.1`, provided by `flake.nix`). Build recipes live in `.make.lua` for [oslo](https://github.com/termworks/oslo):
 
 ```sh
 oslo make build            # release binary -> .fol/install/bin/libluna

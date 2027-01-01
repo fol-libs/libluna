@@ -143,5 +143,5 @@ This index lists the exported (`[exp]`) types, constants, functions (`fun`), and
 
 ## `app` (`src/app/lib.fol`)
 
-- **Constants:** `VERSION` (`"0.9.0"`)
+- **Constants:** `VERSION` (`"0.9.1"`)
 - **Functions & Procedures:** `version_text()`, `help_text()`, `run_cli(args)`

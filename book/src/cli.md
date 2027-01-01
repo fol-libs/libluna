@@ -1,6 +1,6 @@
 # CLI Reference
 
-The `libluna` command-line interface is implemented in `src/app/lib.fol` (`app::run_cli`, version `0.9.0`).
+The `libluna` command-line interface is implemented in `src/app/lib.fol` (`app::run_cli`, version `0.9.1`).
 
 ## Synopsis
 
